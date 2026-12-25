@@ -172,6 +172,20 @@ export default {
   'write.title.running': 'Flashing…',
   'write.title.done': 'Flashing done',
 
+  // ----------------------------------------------------------- wake lock
+  'wake.toggle': 'Keep the screen awake while flashing',
+  'wake.idle': 'The screen will stay on during a flash',
+  'wake.requesting': 'Asking the browser to keep the screen on…',
+  'wake.held': 'No-sleep lock held — the display will not go to sleep',
+  'wake.released': 'No-sleep lock released (page in the background); it is requested again when you come back',
+  'wake.denied': 'The browser refused to keep the screen on — flashing continues, so keep the screen on yourself',
+  'wake.unsupported': 'This browser cannot keep the screen on — flashing continues, so keep the screen on yourself',
+  'wake.disabled': 'Off — the screen may sleep and cut the write off',
+  'wake.log.held': 'Screen wake lock acquired',
+  'wake.log.denied': 'Screen wake lock refused: {error}; the write continues',
+  'wake.log.released': 'Screen wake lock released (page went to the background)',
+  'wake.log.disabled': 'Screen wake lock turned off',
+
   // ----------------------------------------------------------------- cta
   'action.start': 'Start flashing',
   'action.cancel': 'Cancel',

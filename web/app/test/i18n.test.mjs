@@ -147,6 +147,7 @@ test('the page modules keep no copy of their own', () => {
     'preflight.js',
     'usb-host.js',
     'verify.js',
+    'wake-lock.js',
     'worker.js',
     'zip.js',
     'zip-source.js',

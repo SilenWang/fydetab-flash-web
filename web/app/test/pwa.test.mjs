@@ -64,7 +64,7 @@ test('the page declares the manifest and the install surface', () => {
   assert.match(html, /id="btn-write"/, 'the flash tile must own the write action');
   assert.match(html, /id="log-body"/, 'the log panel must live on the page, not behind a drawer');
 
-  for (const id of ['btn-download', 'btn-image', 'btn-install', 'btn-reload-app', 'install-note', 'sw-note', 'reconnect', 'reconnect-steps', 'btn-reconnect-auth', 'btn-export-log', 'btn-toggle-log', 'image-choices', 'btn-device']) {
+  for (const id of ['btn-download', 'btn-image', 'btn-install', 'btn-reload-app', 'install-note', 'sw-note', 'reconnect', 'reconnect-steps', 'btn-reconnect-auth', 'btn-export-log', 'btn-toggle-log', 'image-choices', 'btn-device', 'chk-keep-awake', 'wake-status', 'wake-status-text']) {
     assert.ok(html.includes(`id="${id}"`), `index.html is missing #${id}`);
   }
 });
@@ -129,7 +129,7 @@ test('the service worker precaches everything the app imports', () => {
   // Every local module the page or the worker imports must be in the list,
   // otherwise the offline boot fails at the first import.
   const imports = new Set();
-  for (const file of ['app.js', 'brand.js', 'worker.js', 'zip-source.js', 'bridge.js', 'preflight.js', 'usb-host.js', 'images.js', 'devices.js', 'logs.js', 'verify.js']) {
+  for (const file of ['app.js', 'brand.js', 'worker.js', 'zip-source.js', 'bridge.js', 'preflight.js', 'usb-host.js', 'images.js', 'devices.js', 'logs.js', 'verify.js', 'wake-lock.js']) {
     for (const match of read(file).matchAll(/from '\.\/([\w./-]+\.js)'/g)) imports.add(match[1]);
   }
   imports.add('worker.js');
