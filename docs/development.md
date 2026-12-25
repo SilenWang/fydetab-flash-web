@@ -13,7 +13,7 @@ pixi install    # 首次：go + nodejs 全部由 pixi 管理
 
 | 任务 | 做什么 |
 |---|---|
-| `pixi run dev` | 起本地静态服务 `http://localhost:5173/app/`（可安装页面；M0 探针在 `/probe/`） |
+| `pixi run dev` | 起本地静态服务 `http://localhost:5174/app/`（本地开发停用 Service Worker，始终加载最新源码；M0 探针在 `/probe/`） |
 | `pixi run test` | `go test ./...` + `node --test`（协议单测、回放、mock、wasm 集成、worker RPC、zip/PWA） |
 | `pixi run build` | 生成物检查 + `go build/vet` + wasm 构建 + 所有 JS 语法检查 |
 | `pixi run wasm` | 只构建 `web/app/wasm/rk3588.wasm` 并拷贝匹配的 `wasm_exec.js` |
@@ -25,6 +25,11 @@ pixi install    # 首次：go + nodejs 全部由 pixi 管理
 | `pixi run slices …` | 从真实镜像切出核对用片段（见 [rkfw-rkaf-format.md §9](rkfw-rkaf-format.md#9-用任何真实镜像核对不需要把-8-gib-搬到开发机)） |
 
 `pixi run dev` 起的是零依赖静态服务（`tools/serve.mjs`），只监听 `127.0.0.1`，不发任何网络请求。
+所有响应带 `cache-control: no-store`；页面在 loopback 来源下**不注册 Service Worker**，并会注销该
+来源上残留的旧 worker、清理 `fydetab-flash-web-*` 缓存，保存源码后刷新即可看到最新代码。端口用
+**5174** 而不是旧版的 5173，避免新打开时被 5173 上旧 dev Service Worker 的缓存挡住。需要本地验证离线
+缓存时显式加 `?sw=1`（`http://localhost:5174/app/?sw=1`）；普通开发不要带它。若浏览器还留着旧的
+`localhost:5173` 页面，关掉旧标签，改开 `pixi run dev` 输出的 5174 地址即可。
 
 ## 构建产物与生成物
 
@@ -76,7 +81,7 @@ pixi run test
 `/<repo>/`）：`https://silenwang.github.io/fydetab-flash-web/app/`。
 仓库里的 `main` 只有经过这次 Pages 构建才算真正上线；本地 `pixi run dev` 或旧的静态副本不会自动更新。
 
-Service Worker 缓存版本在 `web/app/sw.js` 的 `VERSION`（当前 `m4b-15`），与 `web/app/app.js` 的
+Service Worker 缓存版本在 `web/app/sw.js` 的 `VERSION`（当前 `m4b-16`），与 `web/app/app.js` 的
 `APP_VERSION` 必须一致（`pwa.test.mjs` 检查）。每次发布页面资源有改动时同步递增，旧缓存会在新
 worker `activate` 时清掉。
 

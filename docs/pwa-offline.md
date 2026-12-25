@@ -45,7 +45,7 @@ Wi-Fi 的实验台上直接打不开，都是更糟的结果。**页面导航（
 - 新版本发布后，`install` 用新的 cache 名（`m4b-15` 起每次发布递增）重新预缓存，`activate` 删掉旧 cache；
 - 页面启动和从后台回到前台时会主动 `registration.update()`（`updateViaCache: 'none'`），新版 worker
   接管后自动刷新一次；如果写入正在进行，则不打断，只显示“有新版本，刷新页面后生效”。
-- 每次启动的日志第一行带版本号（如 `页面启动 · m4b-15`）；若日志里不是最新版本，说明浏览器还在用旧缓存。
+- 每次启动的日志第一行带版本号（如 `页面启动 · m4b-16`）；若日志里不是最新版本，说明浏览器还在用旧缓存。
 
 ### 仍看到旧界面（没有「下载目录 / 授权路径」）
 
@@ -56,15 +56,26 @@ Wi-Fi 的实验台上直接打不开，都是更糟的结果。**页面导航（
    地址栏左侧站点设置 → 清除该站点的数据 → 重新打开。
 2. 已安装的 PWA：先关闭独立窗口，再在浏览器打开同一地址并硬刷新；仍有旧界面时到
    `chrome://serviceworker-internals` 找到该站点 → Unregister，然后重新打开。
-3. 确认日志第一行是 `m4b-15`（或更新版本），页面顶部应出现「下载目录 · 未授权 · 下载已禁用」和
+3. 确认日志第一行是 `m4b-16`（或更新版本），页面顶部应出现「下载目录 · 未授权 · 下载已禁用」和
    「授权路径」按钮；未授权时「下载镜像」与「从下载目录选择」是灰态。
 
 `localStorage` / `IndexedDB` 不参与——页面没有保存任何镜像或设备信息；关掉标签页即清空内存中的计划。
 缓存在 `chrome://settings/content/all`（站点数据）里可以清除，清除后需要联网打开一次才能重新离线。
 
-### 断网验证（页面里做，不碰设备）
+### 本地开发（`pixi run dev`）看不到更新
 
-1. `pixi run dev` → 打开 `http://localhost:5173/app/`。
+本地开发默认**停用 Service Worker**：页面在 loopback 来源下不注册 worker，并会注销该来源残留的旧
+worker、清理 `fydetab-flash-web-*` 缓存；`tools/serve.mjs` 对所有响应发 `cache-control: no-store`。
+`pixi run dev` 端口改为 **5174**（不再是 5173），浏览器里旧的 `localhost:5173` 页面不会被新服务复用，
+也就不再被旧 worker 的 cache-first 挡住。
+
+如果之前在 5173 装过本地 PWA 并仍看到旧界面：关掉旧标签/独立窗口，运行 `pixi run dev` 后打开输出的
+`http://localhost:5174/app/`；日志第一行应为 `页面启动 · m4b-16`，底部离线缓存状态显示
+「本地开发：已停用 Service Worker，始终加载最新文件」。需要测试离线缓存时临时加 `?sw=1`。
+
+### 断网验证（页面里做，不碰设备，仅生产或 `?sw=1`）
+
+1. `pixi run dev` → 打开 `http://localhost:5174/app/?sw=1`（`?sw=1` 启用 Service Worker；不加则本地开发无缓存）。
 2. 等页面正常渲染（首次加载后几百毫秒，service worker 接管）。
 3. DevTools → Network → 勾 **Offline**（或者直接拔网线 / 关 Wi-Fi）。
 4. 刷新。页面必须仍然出现：标题、操作块卡片、底部操作栏；展开 **日志** 能看到「内核 … 就绪」。
@@ -109,7 +120,7 @@ Wi-Fi 的实验台上直接打不开，都是更糟的结果。**页面导航（
 ```bash
 # 1) 造一份样张数据：合成 RKFW 镜像 + 包住它的 ZIP64 包（不下载任何厂商 blob）
 pixi run sample          # → web/samples/demo-update.img / .zip
-pixi run dev             # → http://localhost:5173/app/
+pixi run dev             # → http://localhost:5174/app/（离线缓存测试加 ?sw=1）
 
 # 2) 页面里先选 demo-update.img，记下镜像摘要与校验结论里的每一项
 #    （items、传输字节、未覆盖尾部）；再选 demo-update.zip，对比同样的字段：

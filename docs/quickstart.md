@@ -22,8 +22,8 @@ sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=2207
 
 ## 1. 打开并安装
 
-1. 打开 `http://localhost:5173/app/`（或部署好的 HTTPS 地址）。首次打开会把页面与 wasm 缓存下来
-   （25 个文件，约 6.1 MiB）。
+1. 打开 `http://localhost:5174/app/?sw=1`（本地开发默认不注册 Service Worker，加 `?sw=1` 才会启用离线缓存）
+   或部署好的 HTTPS 地址。首次打开会把页面与 wasm 缓存下来（25 个文件，约 6.1 MiB）。
 2. 点地址栏右侧的**安装图标** → 「安装」；或菜单 →「投放、保存和共享」→「安装页面为应用…」；
    页面底部出现「安装到桌面」按钮时也可以直接点。
    装好后从桌面/开始菜单启动，是独立窗口（无地址栏），图标与名称正确。

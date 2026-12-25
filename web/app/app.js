@@ -55,7 +55,17 @@ const $ = (id) => document.getElementById(id);
 
 // Displayed in the first log line so a stale browser cache is easy to spot.
 // Must match the service worker cache version in sw.js (checked by pwa.test).
-const APP_VERSION = 'm4b-15';
+const APP_VERSION = 'm4b-16';
+
+// `pixi run dev` serves on a loopback host. A service worker there would keep
+// serving cached static files (cache-first) after the local source changed, so
+// dev never registers one unless explicitly opted in with ?sw=1.
+const LOCAL_DEV = (() => {
+  const loc = globalThis.location;
+  if (!loc || loc.protocol !== 'http:') return false;
+  return loc.hostname === 'localhost' || loc.hostname === '127.0.0.1' || loc.hostname === '[::1]' || loc.hostname === '::1';
+})();
+const FORCE_SW = new URLSearchParams(globalThis.location?.search ?? '').has('sw');
 
 const ui = {
   banner: $('banner'),
@@ -1860,6 +1870,31 @@ async function promptInstall() {
 async function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) {
     ui.swNote.textContent = t('pwa.noServiceWorker');
+    return;
+  }
+  if (LOCAL_DEV && !FORCE_SW) {
+    // Local dev: always take files from the network. Unregister any worker left
+    // behind by an older dev session and drop its caches so it cannot shadow
+    // the current source. ?sw=1 opts in when testing the offline path.
+    ui.swNote.textContent = t('pwa.devNoCache');
+    const clearCaches = async () => {
+      if (!globalThis.caches?.keys) return;
+      const names = await caches.keys();
+      await Promise.all(names.filter((name) => name.startsWith('fydetab-flash-web-')).map((name) => caches.delete(name)));
+    };
+    try {
+      const registrations = (await navigator.serviceWorker.getRegistrations?.()) ?? [];
+      await Promise.all(registrations.map((registration) => registration.unregister()));
+      await clearCaches();
+      // An already-controlling worker can still finish its current navigation
+      // after unregister (cache-first) and re-create its cache once; sweep again.
+      if (navigator.serviceWorker.controller) {
+        navigator.serviceWorker.addEventListener('controllerchange', () => { clearCaches().catch(() => {}); }, { once: true });
+        setTimeout(() => { clearCaches().catch(() => {}); }, 500);
+      }
+    } catch (err) {
+      log.error('pwa', t('pwa.swRegisterFailed', { error: err.message }));
+    }
     return;
   }
   try {

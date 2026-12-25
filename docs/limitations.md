@@ -29,7 +29,7 @@
 
 端到端同事在 maskrom 真机上执行：
 
-- [ ] Chrome/Edge 打开 `pixi run dev` 给出的 `http://localhost:5173/`，页面无 JS 报错。
+- [ ] Chrome/Edge 打开 `pixi run dev` 给出的 `http://localhost:5174/`，页面无 JS 报错。
 - [ ] 授权 `0x2207` 设备成功，界面显示 VID/PID 与 `mode = MASKROM`。
 - [ ] 点“读取设备信息”后，5 条命令的结果都出现在页面上；成功的记录 `dataHex`，失败的记录错误码。
 - [ ] 设备描述符里能看到配置 / 接口 / endpoint 的 number、direction、type、packetSize。

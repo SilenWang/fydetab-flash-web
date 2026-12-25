@@ -262,6 +262,7 @@ export default {
   'pwa.installChoice': 'Install choice: {outcome}',
   'pwa.installFailed': 'Install failed: {error}',
   'pwa.noServiceWorker': 'Offline cache unavailable: this browser has no service worker.',
+  'pwa.devNoCache': 'Local dev: service worker disabled, always loading the latest files.',
   'pwa.updateReady': 'A new version is ready; reload the page to apply it.',
   'pwa.registerFailed': 'Offline cache registration failed: {error}',
   'pwa.swRegisterFailed': 'Service worker registration failed: {error}',

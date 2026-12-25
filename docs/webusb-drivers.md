@@ -30,7 +30,7 @@ macOS 上什么都不用装，Linux 上要一条 udev 规则，Windows 上要 Wi
 页面自己也会在顶部给出提示：没有 WebUSB 时横幅会写明“请用桌面版 Chrome / Edge”。
 
 - **安全上下文**：`file://` 打开不行（ES module 与 module worker 都被禁），必须 `http://localhost`
-  或 `https://`。`pixi run dev` 提供 `http://localhost:5173/app/`。
+  或 `https://`。`pixi run dev` 提供 `http://localhost:5174/app/`。
 - **Chromium 发行版默认关闭 WebUSB** 时，用 `chrome://flags/#enable-experimental-web-platform-features`
   或启动参数 `--enable-features=WebUSB` 打开；Chrome / Edge 官方包不需要。
 - 页面需要**用户手势**才能弹授权框：这就是“授权设备”按钮存在的原因，脚本无法代替你点。
@@ -54,7 +54,7 @@ system_profiler SPUSBDataType | grep -A 8 -i -E "rockchip|rk3588|2207"
    `requestDevice()` 弹窗里根本没有条目。先直连 Mac 上的 USB-C 口，再换回 hub。
 2. **虚拟机**：UTM / Parallels / VMware 里的 Chrome 看不到宿主机的 USB；需要在虚拟机设置里把
    Rockchip 设备**按 VID 直通**给客户机，否则永远“无设备”。
-3. **授权是按来源、按设备实例的**：`http://localhost:5173` 与 `http://127.0.0.1:5173` 是两个来源，
+3. **授权是按来源、按设备实例的**：`http://localhost:5174` 与 `http://127.0.0.1:5174` 是两个来源，
    在其中一个授权过，换另一个地址要重新授权。`chrome://settings/content/usbDevices` 可以查看/撤销。
 4. 安装成 PWA 之后，应用窗口仍是**同一个来源**，权限继续有效；但**设备重新枚举后实例变了**，
    需要重新授权（见第 4 节）。
