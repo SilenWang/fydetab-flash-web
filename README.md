@@ -28,16 +28,18 @@ WebAssembly, USB goes through WebUSB, and images never leave your machine.
 
 1. **Enter flash mode.** Power the tablet off, connect USB, hold **Vol+**, tap **Power**, then release Power
    and Vol+. In MASKROM the page sends Download Boot by itself — click no read button before that.
-2. **Download an image (optional).** Click the first tile, choose FydeOS or openFyde and a release. The
+2. **Authorise the download folder.** Click *Authorise path* and choose your download folder. Until then
+   *Download an image* and *Choose from the download folder* stay disabled; a reload needs another click.
+3. **Download an image (optional).** Click *Download an image*, choose FydeOS or openFyde and a release. The
    browser starts its own download; the page keeps no progress and never asks you to come back. Skip this
    tile entirely if you already have the file.
-3. **Choose a local image.** Click the second tile (or drop a file on the page) and pick the `.img` / official
-   `.zip`. This step is independent of the first one.
-4. **Connect the device.** Click the third tile and select the `0x2207` device in the browser prompt.
-5. **Verify.** Parsing, PARM CRC, RKAF CRC and whole-image MD5 run by themselves; one line shows the verdict.
-6. **Flash.** If the image leaves storage uncovered, say what to do with the tail, then click *Start flash*.
+4. **Choose an image.** Click *Choose from the download folder* to list images in the authorised folder, or
+   *Choose an image manually* (or drop a file on the page) for an `.img` / official `.zip` anywhere.
+5. **Connect the device.** Click *Choose a device* and select the `0x2207` device in the browser prompt.
+6. **Verify.** Parsing, PARM CRC, RKAF CRC and whole-image MD5 run by themselves; one line shows the verdict.
+7. **Flash.** If the image leaves storage uncovered, say what to do with the tail, then click *Start flash*.
    Progress, speed and ETA sit under the last tile; you can cancel at any point.
-7. **Watch the log.** Collapsed by default, opens on errors, exports NDJSON. Keep it when something fails.
+8. **Watch the log.** Collapsed by default, opens on errors, exports NDJSON. Keep it when something fails.
 
 Needs Chrome / Edge / Chromium ≥ 89 and a USB-C cable that actually carries data. Linux wants a
 [udev rule](docs/99-rockchip-webusb.rules), Windows wants WinUSB, macOS wants nothing.

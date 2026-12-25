@@ -28,11 +28,27 @@
 
         <div id="banner" class="banner" role="status" hidden></div>
 
+        <!-- The download folder is authorised first. Until then ① and the
+             folder-scoped image picker stay disabled; the manual picker never
+             needs the grant. -->
+        <div id="dir-bar" class="dir-bar" data-state="off">
+          <span class="dir-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5v-10Z" />
+            </svg>
+          </span>
+          <span class="dir-text">
+            <span class="dir-title" data-i18n="dir.title">Download folder</span>
+            <span id="dir-status" class="dir-sub" data-i18n="dir.off">Not authorised · downloads are disabled</span>
+          </span>
+          <button id="btn-authorize-dir" class="btn secondary small" type="button" data-i18n="dir.authorize">Authorise path</button>
+        </div>
+
         <!-- the four moves, the way Etcher lays them out --------------------- -->
         <!-- ① download is a side errand: it only hands a URL to the browser's
              own downloader, so it never has to be done before ②. -->
         <div class="tiles">
-          <button id="btn-download" class="tile" type="button" aria-haspopup="dialog">
+          <button id="btn-download" class="tile" type="button" aria-haspopup="dialog" disabled>
             <span class="tile-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 3.5v10" />
@@ -42,9 +58,23 @@
             </span>
             <span id="tile-download-body" class="tile-body">
               <span id="tile-download-title" class="tile-title" data-i18n="tile.download">Download an image</span>
-              <span id="tile-download-sub" class="tile-sub" data-i18n="tile.downloadSub">Official FydeOS / openFyde releases</span>
+              <span id="tile-download-sub" class="tile-sub" data-i18n="tile.downloadNeedsDir">Authorise the download folder first</span>
             </span>
             <span id="tile-download-tag" class="tile-tag" data-i18n="tile.downloadOptional">Optional</span>
+          </button>
+
+          <button id="btn-image-dir" class="tile" type="button" disabled>
+            <span class="tile-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5v-10Z" />
+                <path d="M9 12.5h6" />
+                <path d="M12 9.5v6" />
+              </svg>
+            </span>
+            <span class="tile-body">
+              <span class="tile-title" data-i18n="tile.imageDir">Choose from the download folder</span>
+              <span id="tile-image-dir-sub" class="tile-sub" data-i18n="tile.imageDirNeedsDir">Authorise the download folder first</span>
+            </span>
           </button>
 
           <button id="btn-image" class="tile" type="button">
@@ -55,8 +85,8 @@
               </svg>
             </span>
             <span id="tile-image-body" class="tile-body">
-              <span id="tile-image-title" class="tile-title" data-i18n="tile.image">Choose a local image</span>
-              <span id="tile-image-sub" class="tile-sub" data-i18n="tile.imageSub">A downloaded .img / .zip</span>
+              <span id="tile-image-title" class="tile-title" data-i18n="tile.image">Choose an image manually</span>
+              <span id="tile-image-sub" class="tile-sub" data-i18n="tile.imageSub">Anywhere on this computer</span>
             </span>
           </button>
 
@@ -178,6 +208,23 @@
       </footer>
     </main>
 
+    <!-- 2a · images already inside the authorised download folder --------- -->
+    <dialog id="dir-dialog" class="dialog">
+      <div class="dialog-head">
+        <h2 data-i18n="dialog.dirTitle">Choose an image from the download folder</h2>
+        <button id="btn-close-dir" class="btn ghost small" type="button" data-i18n="action.close">Close</button>
+      </div>
+      <div class="dialog-body">
+        <p id="dir-dialog-path" class="note"></p>
+        <ul id="dir-files" class="versions"></ul>
+        <p id="dir-list-note" class="versions-empty" hidden></p>
+      </div>
+      <div class="dialog-foot">
+        <button id="btn-refresh-dir" class="btn secondary small" type="button" data-i18n="action.refresh">Refresh</button>
+        <span class="note" data-i18n="dialog.dirNote">Only the authorised folder is listed; subfolders are not opened.</span>
+      </div>
+    </dialog>
+
     <!-- 1 · download (optional) ------------------------------------------- -->
     <dialog id="download-dialog" class="dialog">
       <div class="dialog-head">
@@ -191,7 +238,7 @@
         <ul id="version-list" class="versions"></ul>
       </div>
       <div class="dialog-foot">
-        <span class="note" data-i18n="dialog.downloadNote">Clicking a release hands the file to the browser. When it finishes, choose it back with “Choose a local image”.</span>
+        <span class="note" data-i18n="dialog.downloadNote">Clicking a release hands the file to the browser. Make the browser download folder the authorised folder above, then pick the file back up with “Choose from the download folder” or “Choose an image manually”.</span>
       </div>
     </dialog>
 

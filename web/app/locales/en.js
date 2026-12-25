@@ -26,13 +26,40 @@ export default {
   'image.zipStats': 'Package decoded {size} ({reads} reads)',
   'worker.ignored': 'Ignoring message {type}',
   'app.bootFailed': 'The page could not start: {message}',
+  // ------------------------------------------------- download folder grant
+  'dir.title': 'Download folder',
+  'dir.off': 'Not authorised · downloads are disabled',
+  'dir.offSaved': 'Not authorised (last: {name}) · downloads are disabled',
+  'dir.on': 'Authorised · {name}',
+  'dir.authorize': 'Authorise path',
+  'dir.change': 'Change folder',
+  'dir.unsupported': 'This browser cannot grant folder access. Use desktop Chrome / Edge.',
+  'dir.requestAgain': 'The previous folder could not be restored. Press “Authorise path” again to choose it.',
+  'dir.failed': 'Folder authorisation failed: {error}',
+  'dir.cancelled': 'Folder authorisation cancelled',
+  'dir.authorizedLog': 'Download folder authorised: {name}',
+  'dir.restoredLog': 'Found the previous folder {name}; authorisation is needed again after a reload',
+  'dir.lost': 'The folder permission is gone. Authorise the path again.',
+  'dir.listFailed': 'Could not read the folder: {error}',
+  'dir.saveFailed': 'The folder is authorised, but it could not be remembered: {error}',
+  'dir.listPath': 'Authorised folder: {name}',
+  'dir.listReading': 'Reading the folder…',
+  'dir.listEmpty': 'No usable image (.img / .bin / .zip) in this folder.',
+  'dir.listLimit': 'Too many files; showing the first {count}. Move the other images away first.',
+  'dir.openFailed': 'Could not open the image: {error}',
+  'dir.unknownName': 'Chosen folder',
+
   // -------------------------------------------------------------- tiles
   'tile.download': 'Download an image',
   'tile.downloadSub': 'Official FydeOS / openFyde releases',
   'tile.downloadSubDone': 'Handed to the browser: {label}',
+  'tile.downloadNeedsDir': 'Authorise the download folder first',
   'tile.downloadOptional': 'Optional',
-  'tile.image': 'Choose a local image',
-  'tile.imageSub': 'A downloaded .img / .zip, or drop one here',
+  'tile.imageDir': 'Choose from the download folder',
+  'tile.imageDirSub': 'Pick an existing image in {name}',
+  'tile.imageDirNeedsDir': 'Authorise the download folder first',
+  'tile.image': 'Choose an image manually',
+  'tile.imageSub': 'Anywhere on this computer, or drop one here',
   'tile.device': 'Choose a device',
   'tile.deviceSub': 'USB connection',
 
@@ -72,6 +99,7 @@ export default {
 
   // -------------------------------------------------------------- image
   'source.local': 'local file',
+  'source.directory': 'download folder',
   'image.catalogFailed': 'Could not read the version list. You can pick a local file instead.',
   'image.catalogLog': 'Version list: {count} versions',
   'image.catalogLog_one': 'Version list: {count} version',
@@ -98,6 +126,7 @@ export default {
   // ----------------------------------------------------------- download
   'download.noUrl': 'This version has no download link: get it from the release page, then choose the local file.',
   'download.noUrlLog': '{label}: the catalogue has no download link',
+  'download.needsDir': 'Press “Authorise path” and choose the download folder before downloading.',
   'download.handedOff': 'Handed to the browser: {label} ← {url}',
   // --------------------------------------------------------------- plan
   'plan.coreNotReady': 'The core is still loading: the write plan comes later',
@@ -215,8 +244,11 @@ export default {
   'erase.mode': 'Uncovered space: {mode}',
 
   // ---------------------------------------------------------- dialog / foot
+  'dialog.dirTitle': 'Choose an image from the download folder',
+  'dialog.dirNote': 'Only the authorised folder is listed; subfolders are not opened.',
   'dialog.downloadTitle': 'Download an image (optional)',
-  'dialog.downloadNote': 'Clicking a release hands the file to the browser. When it finishes, pick it back up with “Choose a local image”.',
+  'dialog.downloadNote':
+    'Clicking a release hands the file to the browser. Make the browser download folder the authorised folder above, then pick the file back up with “Choose from the download folder” or “Choose an image manually”.',
   'dialog.deviceTitle': 'Choose a device',
   'dialog.readingVersions': 'Reading versions…',
   'dialog.connectTitle': 'Connect a device',
