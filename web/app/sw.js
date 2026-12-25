@@ -5,18 +5,19 @@
 // and is deliberately not cached here (it is not installable and its whole
 // point is to run against the files currently on disk).
 //
-// The cache is cache-first, not network-first: a flasher is opened when the
-// user is about to write a device, and waiting on a network round trip (or
-// failing because the machine is on a bench without Wi-Fi) is worse than
-// starting one version behind. A new deploy is picked up on the next launch:
-// install precaches the new version under a new cache name, activate drops the
-// old one, and app.js offers a reload when it notices a waiting worker.
+// Assets are cache-first, not network-first: a flasher is opened when the user
+// is about to write a device, and waiting on a network round trip (or failing
+// because the machine is on a bench without Wi-Fi) is worse than starting one
+// version behind. Navigations are the exception: when online they go to the
+// network first and refresh the cached shell, so a new deploy is visible on the
+// very next reload even before the worker itself has been updated. Offline
+// navigations still fall back to the cached shell.
 //
 // Nothing here handles device I/O. WebUSB and the image file stay entirely in
 // the page and the worker — the service worker only answers GETs for its own
 // origin.
 
-const VERSION = 'm4b-14';
+const VERSION = 'm4b-15';
 const CACHE = `fydetab-flash-web-${VERSION}`;
 
 // Everything the app cannot run without. Kept in one place so the pwa test can
@@ -100,6 +101,25 @@ self.addEventListener('fetch', (event) => {
 
 async function serve(request) {
   const cache = await caches.open(CACHE);
+
+  // Navigations: network first, so an online reload always gets the newest
+  // shell; the cached index.html stays as the offline fallback.
+  if (request.mode === 'navigate') {
+    try {
+      const response = await fetch(request);
+      if (response.ok) {
+        if (response.type === 'basic') {
+          cache.put('./index.html', response.clone()).catch(() => {});
+        }
+        return response;
+      }
+    } catch (err) {
+      // Offline: fall through to the cached shell.
+    }
+    const shell = await cache.match('./index.html');
+    if (shell) return shell;
+  }
+
   const cached = await cache.match(request);
   if (cached) return cached;
 

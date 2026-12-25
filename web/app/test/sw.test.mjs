@@ -188,6 +188,24 @@ test('a precached URL is served offline, with no network at all', async () => {
   assert.equal(offline.fetched.length, fetchedBefore, 'a cached asset must not touch the network');
 });
 
+test('an online navigation prefers the network and refreshes the cached shell', async () => {
+  const env = makeEnv();
+  await env.dispatch('install').done;
+  const [cacheName] = env.stores.keys();
+  const shellUrl = env.absolute('./index.html');
+  env.cacheStore(cacheName).set(shellUrl, new FakeResponse(shellUrl));
+
+  const url = 'https://example.test/fydetab-flash-web/app/?lang=zh';
+  const request = { method: 'GET', url, mode: 'navigate' };
+  const { event, done } = env.dispatch('fetch', { request });
+  const response = await event.response;
+  await done;
+
+  assert.equal(response.body, `body:${url}`, 'the network navigation response must win');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(env.cacheStore(cacheName).get(shellUrl).body, `body:${url}`, 'the cached shell must be refreshed');
+});
+
 test('an offline navigation falls back to the cached shell', async () => {
   const offline = await installThenGoOffline();
 

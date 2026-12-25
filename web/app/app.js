@@ -53,6 +53,10 @@ import {
 
 const $ = (id) => document.getElementById(id);
 
+// Displayed in the first log line so a stale browser cache is easy to spot.
+// Must match the service worker cache version in sw.js (checked by pwa.test).
+const APP_VERSION = 'm4b-15';
+
 const ui = {
   banner: $('banner'),
 
@@ -201,7 +205,7 @@ const state = {
   errors: [],
   reconnect: { needed: false, cause: '', attempts: 0, since: null },
   install: { event: null, installed: false },
-  sw: { registration: null, updateReady: false },
+  sw: { registration: null, updateReady: false, hadController: false, reloading: false },
 };
 
 const log = createLogStore({ limit: 5000 });
@@ -1859,7 +1863,11 @@ async function registerServiceWorker() {
     return;
   }
   try {
-    const registration = await navigator.serviceWorker.register('./sw.js', { scope: './' });
+    state.sw.hadController = Boolean(navigator.serviceWorker.controller);
+    const registration = await navigator.serviceWorker.register('./sw.js', {
+      scope: './',
+      updateViaCache: 'none',
+    });
     state.sw.registration = registration;
     registration.addEventListener('updatefound', () => {
       const installing = registration.installing;
@@ -1872,7 +1880,29 @@ async function registerServiceWorker() {
         }
       });
     });
-    navigator.serviceWorker.addEventListener('controllerchange', renderSwNote);
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      renderSwNote();
+      // A new worker claimed a previously controlled page: reload once so the
+      // page actually runs the new code. Never interrupt an operation or a
+      // flash in progress; leave the update banner for the user to apply.
+      if (!state.sw.hadController || state.sw.reloading) return;
+      if (state.busy || state.ufRunning || state.verifying) {
+        state.sw.updateReady = true;
+        renderSwNote();
+        setBanner(t('pwa.updateReady'), 'info');
+        return;
+      }
+      state.sw.reloading = true;
+      globalThis.location?.reload?.();
+    });
+    // Ask for a fresh worker on every launch and whenever a backgrounded tab
+    // comes back to the foreground; old installed PWAs otherwise sit on their
+    // cached shell for a long time.
+    const checkForUpdate = () => registration.update?.().catch(() => {});
+    checkForUpdate();
+    globalThis.document?.addEventListener?.('visibilitychange', () => {
+      if (globalThis.document.visibilityState === 'visible') checkForUpdate();
+    });
     renderSwNote();
   } catch (err) {
     ui.swNote.textContent = t('pwa.registerFailed', { error: err.message });
@@ -2021,7 +2051,7 @@ async function main() {
   state.wakeLogged = state.wake.status;
   renderWakeLock();
   initLogPanel();
-  log.info('app', t('app.started'));
+  log.info('app', `${t('app.started')} · ${APP_VERSION}`);
 
   checkSupport();
   initDropTarget();
