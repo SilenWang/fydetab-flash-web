@@ -19,13 +19,40 @@ export default {
   'image.zipStats': '压缩包读取 {size}（{reads} 次）',
   'worker.ignored': '忽略消息 {type}',
   'app.bootFailed': '页面无法启动：{message}',
+  // 下载目录授权
+  'dir.title': '下载目录',
+  'dir.off': '未授权 · 下载已禁用',
+  'dir.offSaved': '未授权（上次：{name}）· 下载已禁用',
+  'dir.on': '已授权 · {name}',
+  'dir.authorize': '授权路径',
+  'dir.change': '更换目录',
+  'dir.unsupported': '浏览器不支持目录授权：请用桌面版 Chrome / Edge',
+  'dir.requestAgain': '无法恢复上次目录，请再点一次「授权路径」选择目录。',
+  'dir.failed': '目录授权失败：{error}',
+  'dir.cancelled': '已取消目录授权',
+  'dir.authorizedLog': '下载目录已授权：{name}',
+  'dir.restoredLog': '找到上次的目录 {name}，刷新后需要重新授权',
+  'dir.lost': '目录权限已失效，请重新授权路径。',
+  'dir.listFailed': '读取目录失败：{error}',
+  'dir.saveFailed': '目录已授权，但没能记住这个目录：{error}',
+  'dir.listPath': '授权目录：{name}',
+  'dir.listReading': '正在读取目录…',
+  'dir.listEmpty': '这个目录里没有可用的镜像（.img / .bin / .zip）。',
+  'dir.listLimit': '文件太多，只显示前 {count} 个；请先把其它镜像移走。',
+  'dir.openFailed': '打开镜像失败：{error}',
+  'dir.unknownName': '已选目录',
+
   // 三块
   'tile.download': '下载镜像',
   'tile.downloadSub': 'FydeOS / openFyde 官方版本',
   'tile.downloadSubDone': '已交给浏览器：{label}',
+  'tile.downloadNeedsDir': '先授权下载目录',
   'tile.downloadOptional': '可选',
-  'tile.image': '选择本地镜像',
-  'tile.imageSub': '已下载的 .img / .zip，也可以拖进来',
+  'tile.imageDir': '从下载目录选择',
+  'tile.imageDirSub': '在 {name} 里选择已有镜像',
+  'tile.imageDirNeedsDir': '先授权下载目录',
+  'tile.image': '手动选择镜像',
+  'tile.imageSub': '任意位置的 .img / .zip，也可以拖进来',
   'tile.device': '选择设备',
   'tile.deviceSub': 'USB 连接',
 
@@ -62,6 +89,7 @@ export default {
 
   // 镜像
   'source.local': '本地文件',
+  'source.directory': '下载目录',
   'image.catalogFailed': '版本列表读取失败。可以先选本地文件。',
   'image.catalogLog': '版本列表：{count} 个版本',
   'image.catalogUpdated': '（更新于 {date}）',
@@ -86,6 +114,7 @@ export default {
   // 下载
   'download.noUrl': '这个版本没有下载地址：请到发布页手动下载，再选择本地文件。',
   'download.noUrlLog': '{label}：清单里没有下载地址',
+  'download.needsDir': '先点「授权路径」选择下载目录，再下载镜像。',
   'download.handedOff': '交给浏览器下载：{label} ← {url}',
   // 写入计划
   'plan.coreNotReady': '内核还没加载完：稍后再排写入内容',
@@ -201,8 +230,10 @@ export default {
   'erase.mode': '未覆盖空间：{mode}',
 
   // 弹窗与页脚
+  'dialog.dirTitle': '从下载目录选择镜像',
+  'dialog.dirNote': '只列出授权目录里的文件，不展开子目录。',
   'dialog.downloadTitle': '下载镜像（可选）',
-  'dialog.downloadNote': '点一个版本就把文件交给浏览器下载；下完后用「选择本地镜像」选回来。',
+  'dialog.downloadNote': '点一个版本就把文件交给浏览器下载；请把浏览器下载目录设为上面的授权目录，下完后从「从下载目录选择」选回来，或用「手动选择镜像」选回来。',
   'dialog.deviceTitle': '选择设备',
   'dialog.readingVersions': '正在读取版本…',
   'dialog.connectTitle': '连接设备',

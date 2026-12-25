@@ -25,6 +25,14 @@ import { createWebUSBHost } from './usb-host.js';
 import { CHECK_FIRST_COMMAND, CHECK_IMAGE, CHECK_LOADER, CHECK_PLAN, evaluatePreflight } from './preflight.js';
 import { triggerDownload, matchCatalogEntry, loadCatalog, formatBytes, formatDuration, formatSpeed } from './images.js';
 import {
+  createHandleStore,
+  listDirectoryImages,
+  queryDirectoryPermission,
+  requestDirectoryPermission,
+  supportsDirectoryAccess,
+  TARGET_DIR_KEY,
+} from './dir-access.js';
+import {
   listUsbDevices,
   matchAfterReenumeration,
   mergeShellState,
@@ -48,6 +56,11 @@ const $ = (id) => document.getElementById(id);
 const ui = {
   banner: $('banner'),
 
+  // download folder grant
+  dirBar: $('dir-bar'),
+  dirStatus: $('dir-status'),
+  dirButton: $('btn-authorize-dir'),
+
   // 1 · download (optional)
   downloadButton: $('btn-download'),
   downloadTitle: $('tile-download-title'),
@@ -58,6 +71,14 @@ const ui = {
   versionList: $('version-list'),
 
   // 2 · local image
+  imageDirButton: $('btn-image-dir'),
+  imageDirSub: $('tile-image-dir-sub'),
+  dirDialog: $('dir-dialog'),
+  closeDir: $('btn-close-dir'),
+  dirDialogPath: $('dir-dialog-path'),
+  dirFiles: $('dir-files'),
+  dirListNote: $('dir-list-note'),
+  refreshDir: $('btn-refresh-dir'),
   imageButton: $('btn-image'),
   imageTitle: $('tile-image-title'),
   imageSub: $('tile-image-sub'),
@@ -142,6 +163,17 @@ const state = {
   plan: null,
   catalog: null,
   pickedBrand: null,
+  // The target directory grant. `authorized` is session-only on purpose:
+  // a reload starts false even if the handle is still in IndexedDB.
+  dir: {
+    supported: supportsDirectoryAccess(),
+    handle: null,
+    name: '',
+    authorized: false,
+    busy: false,
+    forcePicker: false,
+    listing: false,
+  },
   verification: {
     status: 'none',
     level: VERIFY_NONE,
@@ -174,6 +206,7 @@ const state = {
 
 const log = createLogStore({ limit: 5000 });
 const MAX_LOG_NODES = 800;
+const handleStore = createHandleStore();
 
 let worker = null;
 let rpcId = 0;
@@ -487,7 +520,240 @@ function runLine(line, options) {
 // 1 · Image: brands, versions, local file
 // ---------------------------------------------------------------------------
 
-const sourceLabel = () => t('source.local');
+const sourceLabel = () => (state.imageMeta.source === 'directory' ? t('source.directory') : t('source.local'));
+
+// ---------------------------------------------------------------------------
+// Download folder authorisation
+// ---------------------------------------------------------------------------
+
+function dirLabel() {
+  return state.dir.name || t('dir.unknownName');
+}
+
+/** renderDownloadTile says why ① is disabled or what it last handed off. */
+function renderDownloadTile() {
+  ui.downloadSub.textContent = !state.dir.authorized
+    ? t('tile.downloadNeedsDir')
+    : state.lastDownload
+      ? t('tile.downloadSubDone', { label: state.lastDownload })
+      : t('tile.downloadSub');
+}
+
+function renderDirDialogPath() {
+  ui.dirDialogPath.textContent = state.dir.authorized ? t('dir.listPath', { name: dirLabel() }) : '';
+}
+
+/** renderDirectoryState keeps the grant row, the two gated tiles and the
+ *  folder picker's path label in sync with state.dir. */
+function renderDirectoryState() {
+  const { supported, authorized, busy, name } = state.dir;
+  ui.dirBar.dataset.state = authorized ? 'on' : 'off';
+  ui.dirButton.textContent = authorized ? t('dir.change') : t('dir.authorize');
+  ui.dirButton.disabled = busy || !supported;
+  if (!supported) {
+    ui.dirStatus.textContent = t('dir.unsupported');
+  } else if (authorized) {
+    ui.dirStatus.textContent = t('dir.on', { name: dirLabel() });
+  } else if (name) {
+    ui.dirStatus.textContent = t('dir.offSaved', { name });
+  } else {
+    ui.dirStatus.textContent = t('dir.off');
+  }
+  ui.imageDirSub.textContent = authorized ? t('tile.imageDirSub', { name: dirLabel() }) : t('tile.imageDirNeedsDir');
+  renderDownloadTile();
+  renderDirDialogPath();
+}
+
+/**
+ * restoreDirectory reads the saved handle so the row can name it, but never
+ * treats it as authorised: every reload starts locked until a click.
+ */
+async function restoreDirectory() {
+  state.dir.supported = supportsDirectoryAccess();
+  state.dir.authorized = false;
+  if (!state.dir.supported || !handleStore) {
+    renderDirectoryState();
+    updateButtons();
+    return;
+  }
+  try {
+    const handle = await handleStore.get(TARGET_DIR_KEY);
+    if (handle?.kind === 'directory') {
+      state.dir.handle = handle;
+      state.dir.name = handle.name || '';
+      const permission = await queryDirectoryPermission(handle);
+      log.info('dir', t('dir.restoredLog', { name: dirLabel() }));
+      log.debug('dir', `saved folder permission: ${permission}`);
+    }
+  } catch (err) {
+    log.warn('dir', t('dir.listFailed', { error: err?.message ?? err }));
+  }
+  state.dir.authorized = false;
+  renderDirectoryState();
+  updateButtons();
+}
+
+/** ensureDirectoryAccess re-checks the grant before opening ① or the folder
+ *  picker; a permission revoked behind the page's back locks them again. */
+async function ensureDirectoryAccess() {
+  if (!state.dir.authorized || !state.dir.handle) return false;
+  const permission = await queryDirectoryPermission(state.dir.handle);
+  if (permission === 'granted') return true;
+  state.dir.authorized = false;
+  state.dir.forcePicker = true;
+  renderDirectoryState();
+  updateButtons();
+  setBanner(t('dir.lost'), 'warn');
+  log.warn('dir', t('dir.lost'));
+  return false;
+}
+
+/** authorizeDirectory is the only place the download/folder-pick gate opens. */
+async function authorizeDirectory() {
+  if (!state.dir.supported) {
+    setBanner(t('dir.unsupported'), 'error');
+    log.warn('dir', t('dir.unsupported'));
+    return;
+  }
+  if (state.dir.busy) return;
+  state.dir.busy = true;
+  renderDirectoryState();
+  updateButtons();
+  try {
+    let handle = null;
+    if (!state.dir.authorized && state.dir.handle && !state.dir.forcePicker) {
+      // The handle survived the reload; ask for its permission again first.
+      const permission = await requestDirectoryPermission(state.dir.handle);
+      if (permission === 'granted') {
+        handle = state.dir.handle;
+      } else {
+        state.dir.forcePicker = true;
+        setBanner(t('dir.requestAgain'), 'warn');
+        log.warn('dir', t('dir.requestAgain'));
+        return;
+      }
+    } else {
+      handle = await globalThis.showDirectoryPicker({
+        id: 'fydetab-flash-images',
+        mode: 'readwrite',
+        startIn: 'downloads',
+      });
+      const permission = await requestDirectoryPermission(handle);
+      if (permission !== 'granted') throw new Error(t('dir.lost'));
+    }
+    state.dir.handle = handle;
+    state.dir.name = handle.name || '';
+    state.dir.authorized = true;
+    state.dir.forcePicker = false;
+    if (handleStore) {
+      try {
+        await handleStore.set(TARGET_DIR_KEY, handle);
+      } catch (err) {
+        log.warn('dir', t('dir.saveFailed', { error: err?.message ?? err }));
+      }
+    }
+    setBanner('');
+    log.info('dir', t('dir.authorizedLog', { name: dirLabel() }));
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      log.info('dir', t('dir.cancelled'));
+      return;
+    }
+    state.dir.authorized = false;
+    const message = err?.message ?? String(err);
+    setBanner(t('dir.failed', { error: message }), 'error');
+    log.error('dir', t('dir.failed', { error: message }));
+  } finally {
+    state.dir.busy = false;
+    renderDirectoryState();
+    updateButtons();
+  }
+}
+
+/** openDirectoryDialog lists only the authorised folder's own image files. */
+async function openDirectoryDialog() {
+  if (!(await ensureDirectoryAccess())) {
+    setBanner(t('tile.imageDirNeedsDir'), 'warn');
+    return;
+  }
+  renderDirDialogPath();
+  openDialog(ui.dirDialog);
+  await refreshDirectoryList();
+}
+
+async function refreshDirectoryList() {
+  if (state.dir.listing) return;
+  if (!(await ensureDirectoryAccess())) {
+    closeDialog(ui.dirDialog);
+    return;
+  }
+  state.dir.listing = true;
+  ui.refreshDir.disabled = true;
+  ui.dirFiles.replaceChildren();
+  ui.dirListNote.hidden = false;
+  ui.dirListNote.textContent = t('dir.listReading');
+  try {
+    const result = await listDirectoryImages(state.dir.handle);
+    if (!result.ok) {
+      ui.dirListNote.textContent = t('dir.listFailed', { error: result.error });
+      return;
+    }
+    if (result.files.length === 0) {
+      ui.dirListNote.textContent = t('dir.listEmpty');
+      return;
+    }
+    ui.dirListNote.hidden = true;
+    ui.dirListNote.textContent = '';
+    ui.dirFiles.replaceChildren(...result.files.map(renderDirectoryFile));
+    if (result.truncated) {
+      ui.dirListNote.hidden = false;
+      ui.dirListNote.textContent = t('dir.listLimit', { count: result.files.length });
+    }
+  } catch (err) {
+    const message = err?.message ?? String(err);
+    ui.dirListNote.hidden = false;
+    ui.dirListNote.textContent = t('dir.listFailed', { error: message });
+    log.warn('dir', t('dir.listFailed', { error: message }));
+  } finally {
+    state.dir.listing = false;
+    ui.refreshDir.disabled = false;
+  }
+}
+
+function renderDirectoryFile(file) {
+  const item = document.createElement('li');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'version';
+
+  const body = document.createElement('span');
+  body.className = 'version-body';
+  const name = document.createElement('span');
+  name.className = 'version-name';
+  name.textContent = file.name;
+  const meta = document.createElement('span');
+  meta.className = 'version-meta';
+  meta.textContent = file.size != null ? formatBytes(file.size) : '';
+  body.append(name, meta);
+  button.appendChild(body);
+
+  button.addEventListener('click', () => selectDirectoryImage(file));
+  item.appendChild(button);
+  return item;
+}
+
+async function selectDirectoryImage(file) {
+  try {
+    const blob = await file.handle.getFile();
+    closeDialog(ui.dirDialog);
+    await chooseImage(blob, { source: 'directory' });
+  } catch (err) {
+    if (err?.name === 'AbortError') return;
+    const message = err?.message ?? String(err);
+    setBanner(t('dir.openFailed', { error: message }), 'error');
+    log.error('dir', t('dir.openFailed', { error: message }));
+  }
+}
 
 async function loadCatalogIntoUI() {
   const catalog = await loadCatalog();
@@ -600,7 +866,11 @@ function renderVersions() {
   );
 }
 
-function openDownloadDialog() {
+async function openDownloadDialog() {
+  if (!(await ensureDirectoryAccess())) {
+    setBanner(t('download.needsDir'), 'warn');
+    return;
+  }
   if (!state.pickedBrand) state.pickedBrand = BRAND_ORDER[0] ?? null;
   renderChoices();
   openDialog(ui.downloadDialog);
@@ -646,9 +916,7 @@ function startPlainDownload(entry) {
 /** renderDownloadSummary records, factually, what was handed to the browser. */
 function renderDownloadSummary(entry) {
   state.lastDownload = entry?.label ?? '';
-  ui.downloadSub.textContent = state.lastDownload
-    ? t('tile.downloadSubDone', { label: state.lastDownload })
-    : t('tile.downloadSub');
+  renderDownloadTile();
 }
 
 /** pickLocalImage is ② — a plain local file picker, independent of ①. */
@@ -710,9 +978,10 @@ async function chooseImage(file, meta = {}) {
   clearWriteFailure();
   setBanner('');
   renderImageSummary();
-  // Nothing left to ask once a file is in: the drop target, the picker dialog
+  // Nothing left to ask once a file is in: the drop target, the picker dialogs
   // and a file input all end here.
   closeDialog(ui.downloadDialog);
+  closeDialog(ui.dirDialog);
   log.info(
     'image',
     t('image.selected', {
@@ -1466,7 +1735,11 @@ function updateButtons(precomputed) {
   ui.authorize.hidden = state.deviceRows.length > 0;
   ui.authorize.disabled = busy || !supported;
   ui.refresh.disabled = busy || !state.ready;
-  ui.downloadButton.disabled = busy;
+  ui.dirButton.disabled = state.dir.busy || !state.dir.supported;
+  // The folder grant is the only prerequisite for ① and the folder picker;
+  // the manual picker and drop target remain available without it.
+  ui.downloadButton.disabled = busy || !state.dir.authorized;
+  ui.imageDirButton.disabled = busy || !state.dir.authorized;
   ui.imageButton.disabled = busy;
   ui.fileImage.disabled = state.ufRunning;
   ui.writeButton.disabled = !result.canWrite;
@@ -1652,20 +1925,24 @@ function initDropTarget() {
 }
 
 function wireEvents() {
+  ui.dirButton.addEventListener('click', authorizeDirectory);
   ui.downloadButton.addEventListener('click', openDownloadDialog);
   ui.deviceButton.addEventListener('click', () => {
     renderDevices();
     openDialog(ui.deviceDialog);
   });
   ui.closeDownload.addEventListener('click', () => closeDialog(ui.downloadDialog));
+  ui.closeDir.addEventListener('click', () => closeDialog(ui.dirDialog));
   ui.closeDevice.addEventListener('click', () => closeDialog(ui.deviceDialog));
-  for (const dialog of [ui.downloadDialog, ui.deviceDialog]) {
+  for (const dialog of [ui.downloadDialog, ui.dirDialog, ui.deviceDialog]) {
     dialog?.addEventListener('click', (event) => {
       if (event.target === dialog) closeDialog(dialog);
     });
   }
 
+  ui.imageDirButton.addEventListener('click', openDirectoryDialog);
   ui.imageButton.addEventListener('click', pickLocalImage);
+  ui.refreshDir.addEventListener('click', refreshDirectoryList);
   ui.fileImage.addEventListener('change', (event) => {
     const file = event.target.files?.[0] ?? null;
     if (file) chooseImage(file, { source: 'local' });
@@ -1753,12 +2030,14 @@ async function main() {
   registerServiceWorker();
   wireEvents();
   renderChoices();
+  renderDirectoryState();
   renderImageSummary();
   renderDevices();
   renderChecklist();
   updateButtons();
   startWorker();
   loadCatalogIntoUI();
+  restoreDirectory();
 }
 
 main();

@@ -39,6 +39,7 @@ const PRECACHE = [
   './zip-source.js',
   './images.js',
   './images.json',
+  './dir-access.js',
   './i18n.js',
   './locales/zh.js',
   './locales/en.js',

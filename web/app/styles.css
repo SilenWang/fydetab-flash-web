@@ -148,6 +148,57 @@ code, pre { font-family: var(--mono); }
   letter-spacing: 0.01em;
 }
 
+/* ------------------------------------------------- download folder grant */
+
+.dir-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--outline);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.dir-bar[data-state="on"] {
+  border-color: color-mix(in srgb, var(--brand) 35%, var(--outline));
+  background: var(--brand-soft);
+}
+
+.dir-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  color: var(--text-3);
+  background: var(--sunken);
+  flex: none;
+}
+
+.dir-bar[data-state="on"] .dir-icon { color: var(--brand); background: var(--surface); }
+
+.dir-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dir-title { font-size: 13px; font-weight: 600; }
+
+.dir-sub {
+  font-size: 12px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dir-bar[data-state="on"] .dir-sub { color: var(--text-2); }
+#btn-authorize-dir { flex: none; }
+
 /* ------------------------------------------------------------- the tiles */
 
 .tiles {
@@ -174,6 +225,15 @@ code, pre { font-family: var(--mono); }
 
 .tile:hover:not(:disabled) { background: var(--sunken-hover); }
 .tile:active:not(:disabled) { transform: translateY(0.5px); }
+
+/* Disabled tiles are visibly off: ① and the folder picker before authorising. */
+.tile:disabled {
+  cursor: not-allowed;
+  color: var(--text-3);
+}
+
+.tile:disabled .tile-icon { color: var(--text-3); }
+.tile:disabled .tile-sub { color: var(--text-3); }
 
 body.dragging #btn-image {
   border-color: var(--brand);

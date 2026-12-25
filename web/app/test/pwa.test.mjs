@@ -69,6 +69,21 @@ test('the page declares the manifest and the install surface', () => {
   }
 });
 
+test('the download folder starts unauthorised and gates only ① and the folder picker', () => {
+  const app = read('app.js');
+  const html = read('index.html');
+  for (const id of ['btn-authorize-dir', 'dir-status', 'btn-image-dir', 'dir-dialog', 'dir-files']) {
+    assert.ok(html.includes(`id="${id}"`), `index.html is missing #${id}`);
+  }
+  assert.match(html, /id="btn-download"[^>]*disabled/, '① must start disabled before the folder grant');
+  assert.match(html, /id="btn-image-dir"[^>]*disabled/, 'the folder picker must start disabled');
+  assert.match(app, /state\.dir\.authorized = false;/, 'restoreDirectory must never grant on boot');
+  assert.match(app, /ui\.downloadButton\.disabled = busy \|\| !state\.dir\.authorized/, '① is gated by the grant');
+  assert.match(app, /ui\.imageDirButton\.disabled = busy \|\| !state\.dir\.authorized/, 'the folder picker is gated by the grant');
+  assert.match(app, /ui\.imageButton\.addEventListener\('click', pickLocalImage\)/, 'the manual picker stays ungated');
+  assert.match(app, /showDirectoryPicker\(\{/, 'authorising must use the File System Access API');
+});
+
 test('downloading and choosing an image are two separate moves', () => {
   // ① only hands a URL to the browser; ② is the only way a file gets in. They
   // must not be wired together: a user who already has the image never has to
