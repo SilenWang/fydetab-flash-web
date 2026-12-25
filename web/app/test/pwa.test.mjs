@@ -166,6 +166,28 @@ test('app.js registers the service worker and exports NDJSON logs', () => {
   assert.match(worker, /msg\.zip/, 'the worker must accept a zip payload');
 });
 
+test('an installed app picks up a new service worker instead of staying on its cached shell', () => {
+  const app = read('app.js');
+  const sw = read('sw.js');
+  const swVersion = sw.match(/const VERSION = '([^']+)'/)?.[1];
+  const appVersion = app.match(/const APP_VERSION = '([^']+)'/)?.[1];
+  assert.ok(swVersion, 'sw.js must declare a cache version');
+  assert.equal(appVersion, swVersion, 'the log version must match the precache version');
+  assert.match(app, /updateViaCache: 'none'/, 'the worker script must not come from the HTTP cache');
+  assert.match(app, /registration\.update\?\.\(\)/, 'each launch must ask for a fresh worker');
+  assert.match(app, /visibilitychange/, 'a backgrounded tab must re-check when it returns');
+  assert.match(app, /if \(!state\.sw\.hadController \|\| state\.sw\.reloading\) return;/, 'only an already-controlled page reloads');
+  assert.match(app, /state\.busy \|\| state\.ufRunning/, 'a flash in progress must never be reloaded');
+});
+
+test('an online navigation takes the fresh shell before the cached one', () => {
+  // The first load after a deploy must not stay on yesterday's index.html just
+  // because the old worker is still active.
+  const sw = read('sw.js');
+  assert.match(sw, /request\.mode === 'navigate'/, 'navigations need their own path');
+  assert.match(sw, /cache\.put\('\.\/index\.html'/, 'the fresh shell must replace the cached one');
+});
+
 test('app.js declares each top-level name once', () => {
   // `node --check` parses these files as CommonJS, where a duplicate function
   // declaration is legal — in a module it is a SyntaxError that only shows up

@@ -71,9 +71,14 @@ pixi run test
 
 ## CI 与部署
 
-仓库原先记录的配置：`ci.yml` 跑 `pixi run build` + `pixi run test`（并校验图标可重现）；
-`pages.yml` 构建 `web/` 并用 GitHub Pages 发布（相对路径 + `.nojekyll`，适配 `/<repo>/`）。
-当前仓库快照里没有 `.github/workflows/` 目录；若 CI/Pages 需要重新启用，按上述内容补回工作流。
+`.github/workflows/pages.yml` 在 `main` 推送（或手动 `workflow_dispatch`）后运行
+`pixi run build`，把 `web/` 作为 GitHub Pages artifact 发布（相对路径 + `web/.nojekyll`，适配
+`/<repo>/`）：`https://silenwang.github.io/fydetab-flash-web/app/`。
+仓库里的 `main` 只有经过这次 Pages 构建才算真正上线；本地 `pixi run dev` 或旧的静态副本不会自动更新。
+
+Service Worker 缓存版本在 `web/app/sw.js` 的 `VERSION`（当前 `m4b-15`），与 `web/app/app.js` 的
+`APP_VERSION` 必须一致（`pwa.test.mjs` 检查）。每次发布页面资源有改动时同步递增，旧缓存会在新
+worker `activate` 时清掉。
 
 ## 相关文档
 
