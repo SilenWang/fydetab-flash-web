@@ -158,6 +158,20 @@ export default {
   'write.title.running': '刷写中…',
   'write.title.done': '刷写完成',
 
+  // 防休眠
+  'wake.toggle': '写入时保持屏幕常亮',
+  'wake.idle': '写入时屏幕会保持常亮',
+  'wake.requesting': '正在向浏览器申请防休眠…',
+  'wake.held': '防休眠已开启 — 写入期间屏幕不会休眠',
+  'wake.released': '防休眠锁已释放（页面在后台），回到页面后会自动重新申请',
+  'wake.denied': '浏览器拒绝了防休眠 — 写入会继续，请手动保持屏幕常亮',
+  'wake.unsupported': '这个浏览器不支持防休眠 — 写入会继续，请手动保持屏幕常亮',
+  'wake.disabled': '已关闭 — 屏幕可能在写入过程中休眠',
+  'wake.log.held': '防休眠锁已获取',
+  'wake.log.denied': '防休眠申请被拒：{error}，写入继续',
+  'wake.log.released': '防休眠锁已释放（页面进入后台）',
+  'wake.log.disabled': '防休眠已关闭',
+
   // 按钮与提示
   'action.start': '开始刷写',
   'action.cancel': '取消',

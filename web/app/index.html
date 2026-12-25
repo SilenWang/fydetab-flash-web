@@ -139,6 +139,18 @@
           </div>
         </div>
 
+        <!-- keep the screen on while writing -------------------------------- -->
+        <div id="wake-row" class="wake-row" data-state="idle">
+          <label class="check-inline wake-toggle">
+            <input id="chk-keep-awake" type="checkbox" checked />
+            <span data-i18n="wake.toggle">Keep the screen awake while flashing</span>
+          </label>
+          <span id="wake-status" class="wake-status" role="status" aria-live="polite">
+            <span class="wake-dot" aria-hidden="true"></span>
+            <span id="wake-status-text"></span>
+          </span>
+        </div>
+
         <!-- log ------------------------------------------------------------- -->
         <section class="log" aria-labelledby="h-log">
           <div class="log-head">

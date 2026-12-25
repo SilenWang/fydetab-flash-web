@@ -32,6 +32,7 @@ import {
   selectedDevice,
 } from './devices.js';
 import { createLogStore } from './logs.js';
+import { createWakeLock, WAKE_STATUS } from './wake-lock.js';
 import { applyDocument, hasMessage, resolveLocale, setLocale, t } from './i18n.js';
 import { LOGOS } from './brand.js';
 import {
@@ -97,6 +98,10 @@ const ui = {
   writeFailureDetail: $('write-failure-detail'),
   writeFailureSteps: $('write-failure-steps'),
   ctaHint: $('cta-hint'),
+  wakeRow: $('wake-row'),
+  wakeToggle: $('chk-keep-awake'),
+  wakeStatus: $('wake-status'),
+  wakeStatusText: $('wake-status-text'),
 
   // 4 · log
   logLines: $('log-lines'),
@@ -159,6 +164,8 @@ const state = {
   ufProgress: 0,
   writeDone: false,
   write: { startedAt: 0, phase: '', speed: 0, lastPercent: 0 },
+  wake: { status: WAKE_STATUS.IDLE, enabled: true, supported: true, active: false, reason: '' },
+  wakeLogged: null,
   errors: [],
   reconnect: { needed: false, cause: '', attempts: 0, since: null },
   install: { event: null, installed: false },
@@ -174,6 +181,15 @@ const pending = new Map();
 let verifyToken = 0;
 
 const usbHost = createWebUSBHost(globalThis.navigator?.usb);
+
+// Screen Wake Lock: keeps the display on while a write runs, but never gates
+// the write. Every state change lands in state.wake and is rendered below.
+const wakeLock = createWakeLock({
+  onChange: (snapshot) => {
+    state.wake = snapshot;
+    renderWakeLock();
+  },
+});
 
 /** phaseLabel translates one phase id; an unknown id is shown as it came. */
 const phaseLabel = (phase) => {
@@ -367,6 +383,7 @@ function onWorkerMessage(event) {
       reportError(msg.error);
       if (state.ufRunning) {
         state.ufRunning = false;
+        wakeLock.release();
         updateButtons();
       }
       if (state.verifying) {
@@ -413,6 +430,7 @@ async function handleHostCall(msg) {
 }
 
 function fatal(message) {
+  wakeLock.release();
   const text = t('app.bootFailed', { message });
   setBanner(text, 'error');
   log.error('core', text);
@@ -1244,6 +1262,10 @@ async function startWrite() {
   const payload = imagePayload();
   if (!payload) return;
   const opts = { ...planOptions(), deviceHandle: currentHandle() };
+  // Ask for the screen wake lock before the write starts. It never throws and
+  // never gates the write: refusal or a missing API only updates the status
+  // line under the progress panel.
+  wakeLock.acquire();
   state.ufRunning = true;
   state.ufProgress = 0;
   state.writeDone = false;
@@ -1267,6 +1289,7 @@ async function startWrite() {
   } catch (err) {
     log.error('write', t('write.failedLog', { error: err.message }));
     state.ufRunning = false;
+    wakeLock.release();
     updateButtons();
   }
 }
@@ -1317,6 +1340,9 @@ function renderWriteProgress(payload) {
 
 function renderUfResult(result) {
   state.ufRunning = false;
+  // The write is over, however it ended (done, failed or cancelled): let the
+  // screen sleep again.
+  wakeLock.release();
   const run = result.run;
   if (!result.ok || !run) {
     const message = result.error || t('write.failed');
@@ -1387,6 +1413,32 @@ function clearWriteFailure() {
   ui.writeFailureTitle.textContent = t('write.failed');
   ui.writeFailureDetail.textContent = '';
   ui.writeFailureSteps.replaceChildren();
+}
+
+const WAKE_COPY = {
+  [WAKE_STATUS.IDLE]: 'wake.idle',
+  [WAKE_STATUS.REQUESTING]: 'wake.requesting',
+  [WAKE_STATUS.HELD]: 'wake.held',
+  [WAKE_STATUS.RELEASED]: 'wake.released',
+  [WAKE_STATUS.DENIED]: 'wake.denied',
+  [WAKE_STATUS.UNSUPPORTED]: 'wake.unsupported',
+  [WAKE_STATUS.DISABLED]: 'wake.disabled',
+};
+
+/** renderWakeLock shows whether the page currently holds the no-sleep lock. */
+function renderWakeLock() {
+  const w = state.wake;
+  ui.wakeToggle.checked = w.enabled;
+  ui.wakeRow.dataset.state = w.status;
+  ui.wakeRow.dataset.held = w.status === WAKE_STATUS.HELD ? 'true' : 'false';
+  ui.wakeStatusText.textContent = t(WAKE_COPY[w.status] ?? 'wake.idle');
+  ui.wakeStatus.title = w.status === WAKE_STATUS.DENIED && w.reason ? w.reason : '';
+  if (state.wakeLogged === w.status) return;
+  state.wakeLogged = w.status;
+  if (w.status === WAKE_STATUS.HELD) log.info('wake', t('wake.log.held'));
+  else if (w.status === WAKE_STATUS.DENIED) log.warn('wake', t('wake.log.denied', { error: w.reason || 'unknown' }));
+  else if (w.status === WAKE_STATUS.RELEASED) log.warn('wake', t('wake.log.released'));
+  else if (w.status === WAKE_STATUS.DISABLED) log.info('wake', t('wake.log.disabled'));
 }
 
 // ---------------------------------------------------------------------------
@@ -1632,6 +1684,7 @@ function wireEvents() {
 
   ui.writeButton.addEventListener('click', startWrite);
   ui.cancelWrite.addEventListener('click', cancelWrite);
+  ui.wakeToggle.addEventListener('change', () => wakeLock.setEnabled(ui.wakeToggle.checked));
   ui.eraseMode.addEventListener('change', () => {
     state.eraseMode = ui.eraseMode.value;
     state.eraseConfirmed = false;
@@ -1685,6 +1738,11 @@ async function main() {
   // Language first: every render below reads copy through t().
   setLocale(resolveLocale({ query: globalThis.location?.search ?? '' }));
   applyDocument();
+  // Start from the real wake-lock snapshot (saved preference + API support);
+  // renderWakeLock runs here before any state change is logged.
+  state.wake = wakeLock.snapshot();
+  state.wakeLogged = state.wake.status;
+  renderWakeLock();
   initLogPanel();
   log.info('app', t('app.started'));
 

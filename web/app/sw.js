@@ -16,7 +16,7 @@
 // the page and the worker — the service worker only answers GETs for its own
 // origin.
 
-const VERSION = 'm4b-13';
+const VERSION = 'm4b-14';
 const CACHE = `fydetab-flash-web-${VERSION}`;
 
 // Everything the app cannot run without. Kept in one place so the pwa test can
@@ -45,6 +45,7 @@ const PRECACHE = [
   './devices.js',
   './logs.js',
   './verify.js',
+  './wake-lock.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
