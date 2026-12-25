@@ -12,9 +12,11 @@ gen = "go run ./cmd/genprotocol"
 # Build the Go/WASM core into web/app/wasm/ and copy the toolchain's matching
 # wasm_exec.js next to it.
 wasm = "node tools/build-wasm.mjs"
-# Serve the static pages on http://localhost:5173 (WebUSB secure context):
+# Serve the static pages on http://localhost:5174 (WebUSB secure context):
 # /app/ is the flasher (installable PWA), /probe/ is the M0 read-only probe.
-dev = { cmd = "node tools/serve.mjs web 5173", depends-on = ["gen", "wasm"] }
+# 5174 is a fresh origin so an old dev service worker on 5173 cannot shadow it;
+# the page also disables service worker registration on loopback (see app.js).
+dev = { cmd = "node tools/serve.mjs web 5174", depends-on = ["gen", "wasm"] }
 # Regenerate the PWA icons (they are committed; this keeps them reproducible).
 icons = "node tools/make-icons.mjs"
 # Write the synthetic demo image and a ZIP64 package around it into

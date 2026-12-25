@@ -1,7 +1,7 @@
 # 页面使用：真实设备
 
-开发版页面：`pixi install` 后运行 `pixi run dev`，打开 `http://localhost:5173/app/`
-（M0 只读探针在 `/probe/`）。安装版 PWA 的完整上手流程见 [quickstart.md](quickstart.md)；
+开发版页面：`pixi install` 后运行 `pixi run dev`，打开 `http://localhost:5174/app/`
+（M0 只读探针在 `/probe/`；本地开发停用 Service Worker，刷新即最新代码）。安装版 PWA 的完整上手流程见 [quickstart.md](quickstart.md)；
 页面结构与校验策略见 [m4b-ui.md](m4b-ui.md)。
 
 ## 一次完整的刷写

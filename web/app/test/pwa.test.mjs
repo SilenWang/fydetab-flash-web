@@ -180,6 +180,20 @@ test('an installed app picks up a new service worker instead of staying on its c
   assert.match(app, /state\.busy \|\| state\.ufRunning/, 'a flash in progress must never be reloaded');
 });
 
+test('local dev serves the latest files without a stale service worker', () => {
+  const app = read('app.js');
+  const serve = readFileSync(join(APP_DIR, '..', '..', 'tools', 'serve.mjs'), 'utf8');
+  const pixi = readFileSync(join(APP_DIR, '..', '..', 'pixi.toml'), 'utf8');
+  assert.match(app, /const LOCAL_DEV = /, 'app.js must detect loopback dev hosts');
+  assert.match(app, /if \(LOCAL_DEV && !FORCE_SW\)/, 'loopback must skip registration unless ?sw=1 opts in');
+  assert.match(app, /navigator\.serviceWorker\.getRegistrations\?\./, 'dev must unregister stale workers');
+  assert.match(app, /pwa\.devNoCache/, 'dev must say the service worker is disabled');
+  assert.match(app, /new URLSearchParams\(globalThis\.location\?\.search \?\? ''\)\.has\('sw'\)/, '?sw=1 must remain an explicit opt-in');
+  assert.match(serve, /5174/, 'dev server default port must differ from the old cached 5173 origin');
+  assert.match(serve, /cache-control': 'no-store'/, 'dev responses must not be cached');
+  assert.match(pixi, /serve\.mjs web 5174/, 'pixi run dev must bind the fresh 5174 origin');
+});
+
 test('an online navigation takes the fresh shell before the cached one', () => {
   // The first load after a deploy must not stay on yesterday's index.html just
   // because the old worker is still active.

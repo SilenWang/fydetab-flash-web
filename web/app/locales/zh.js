@@ -247,6 +247,7 @@ export default {
   'pwa.installChoice': '安装选择：{outcome}',
   'pwa.installFailed': '安装失败：{error}',
   'pwa.noServiceWorker': '离线缓存不可用：这个浏览器没有 service worker。',
+  'pwa.devNoCache': '本地开发：已停用 Service Worker，始终加载最新文件。',
   'pwa.updateReady': '有新版本，刷新页面后生效。',
   'pwa.registerFailed': '离线缓存注册失败：{error}',
   'pwa.swRegisterFailed': 'service worker 注册失败：{error}',

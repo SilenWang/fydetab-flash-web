@@ -3,8 +3,10 @@
 //
 // WebUSB needs a secure context; http://localhost counts as one, file:// does
 // not (ES modules and module workers are blocked there). No dependencies, no
-// watcher: just serve ./web with no-cache headers so edits (and the service
-// worker) show up on reload.
+// watcher: just serve ./web with no-store headers so edits show up on reload.
+// The default port is 5174 (not Vite's 5173) so a stale dev service worker
+// left on an older origin can never shadow the current files; app.js also
+// skips service worker registration on loopback unless ?sw=1 is passed.
 
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
@@ -12,7 +14,7 @@ import { stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 
 const root = resolve(process.argv[2] ?? 'web/probe');
-const port = Number(process.argv[3] ?? process.env.PORT ?? 5173);
+const port = Number(process.argv[3] ?? process.env.PORT ?? 5174);
 const host = process.env.HOST ?? '127.0.0.1';
 
 const MIME = {
@@ -70,7 +72,7 @@ const server = createServer(async (req, res) => {
 
 server.listen(port, host, () => {
   console.log(`Fydetab webflasher: http://localhost:${port}/app/  (M0 probe: /probe/)`);
-  console.log(`serving ${root}`);
+  console.log(`serving ${root} — local dev: service worker disabled, latest files on every reload`);
   console.log('Chrome/Edge only. Press Ctrl+C to stop.');
 });
 
