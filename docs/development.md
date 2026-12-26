@@ -74,15 +74,14 @@ pixi run test
     两份资源的 key / `{placeholder}` 双向一致、`t()` 插值与缺失回退、`applyDocument()` 写回
     `<html lang>` 与带 `data-i18n*` 的节点，以及“模块和 `index.html` 里不留硬编码文案”的扫描。
 
-## CI 与部署
+## CI 与本地验证
 
-`.github/workflows/pages.yml` 在 `main` 推送（或手动 `workflow_dispatch`）后运行
-`pixi run build`，把 `web/` 作为 GitHub Pages artifact 发布（相对路径 + `web/.nojekyll`，适配
-`/<repo>/`）：`https://silenwang.github.io/fydetab-flash-web/app/`。
-仓库里的 `main` 只有经过这次 Pages 构建才算真正上线；本地 `pixi run dev` 或旧的静态副本不会自动更新。
+本项目页面只在本地构建验证，不发布到 GitHub Pages。仓库不包含任何 Pages 部署 workflow；
+本地用 `pixi run dev` 启动静态服务后打开 `http://localhost:5174/app/`（探测参数 `?probe=1`
+加在本地 URL 上，如 `http://localhost:5174/app/?probe=1`）。需要上线时由用户明确批准的渠道单独处理。
 
 Service Worker 缓存版本在 `web/app/sw.js` 的 `VERSION`（当前 `m4b-17`），与 `web/app/app.js` 的
-`APP_VERSION` 必须一致（`pwa.test.mjs` 检查）。每次发布页面资源有改动时同步递增，旧缓存会在新
+`APP_VERSION` 必须一致（`pwa.test.mjs` 检查）。每次修改页面资源时同步递增，旧缓存会在新
 worker `activate` 时清掉。
 
 ## 相关文档

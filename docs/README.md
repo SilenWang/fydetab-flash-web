@@ -15,7 +15,7 @@
 | 文档 | 内容 |
 |---|---|
 | [architecture.md](architecture.md) | 运行时架构、阶段记录、代码地图、目录结构、M0 探针 |
-| [development.md](development.md) | pixi 环境与任务、构建产物、测试矩阵、CI/部署 |
+| [development.md](development.md) | pixi 环境与任务、构建产物、测试矩阵、CI/本地验证 |
 | [device-commands.md](device-commands.md) | 设备模式、shell 命令、只读守卫与写入边界、loader 规则 |
 | [cli.md](cli.md) | `uf` 命令行：dry-run 计划、mock、trace 回放、日志、镜像片段 |
 | [uf-write-path.md](uf-write-path.md) | 写入命令、`uf` 状态机、IDB/擦除假设、mock trace 与日志 schema |
