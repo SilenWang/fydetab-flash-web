@@ -55,7 +55,7 @@ const $ = (id) => document.getElementById(id);
 
 // Displayed in the first log line so a stale browser cache is easy to spot.
 // Must match the service worker cache version in sw.js (checked by pwa.test).
-const APP_VERSION = 'm4b-17';
+const APP_VERSION = 'm4b-18';
 
 // `pixi run dev` serves on a loopback host. A service worker there would keep
 // serving cached static files (cache-first) after the local source changed, so

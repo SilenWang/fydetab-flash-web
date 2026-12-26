@@ -141,7 +141,12 @@ export function createWebUSBHost(usb = globalThis.navigator?.usb, { t = translat
     const setup = CONTROL_SETUP[requestType];
     if (!setup) throw new Error(`unsupported bmRequestType 0x${requestType.toString(16)}`);
     const { device } = session(devNo);
-    const result = await device.controlOut({ ...setup, request, value, index }, data);
+    // USBDevice's method is controlTransferOut(setup, data); there is no
+    // controlOut on the WebUSB interface.
+    const result = await device.controlTransferOut({ ...setup, request, value, index }, data);
+    if (result.status !== 'ok') {
+      throw new Error(`control OUT request 0x${request.toString(16)} index 0x${index.toString(16)}: ${result.status}`);
+    }
     return { bytesWritten: result.bytesWritten };
   }
 

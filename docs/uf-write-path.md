@@ -276,12 +276,13 @@ category `loader-chip-mismatch`），**一次 `Open` 都不会发生**。这是�
 上游直接把 `loader->SupportDevice` 赋给 `emDeviceType` 就发。原因与实测数据见
 [`protocol-notes.md` §11](protocol-notes.md)。
 
-### 9.3 `db` 失败的两种分类
+### 9.3 `db` 失败的分类
 
 | category | 判据 | 结论 |
 |---|---|---|
 | `first-block` | 第 0 个数据块（index 0）的首包 USB 传输失败 | 先查 loader 是否镜像自带，再查是否干净上电周期，最后线材 |
 | `mid-transfer` | 首块已接受，之后（更后面的块或同块后续包）失败 | 线材/供电、loader 截断；不能从中间续传，整份重发 |
+| `host-interface` | 页面 JS 层报错（如 `device.controlOut is not a function`、读取 undefined 属性），WebUSB 根本没被调用 | host 侧实现/浏览器接口问题，数据没有发到设备；既不是 BootROM 拒收，也不是 loader 错配或线材，反馈错误原文 |
 
 `Report.DB` 带 `category`/`index`/`blockName`/`detail`；`RunError.Category` 同步给出，页面据此换个说法。
 
@@ -309,7 +310,8 @@ category `loader-chip-mismatch`），**一次 `Open` 都不会发生**。这是�
 5. `ERASE_LBA` 在 eMMC 上的耗时与返回值；
 6. flash 容量与 plan 的偏差（`--flash-sectors` 是否需要用真机值）；
 7. **镜像自带 loader 的一次通过率**：M3b 的自检与“第一条命令必须是 db”就是为了这一次；
-   真机第一次失败时，先看 `Report.DB.category` 是 `first-block` 还是 `mid-transfer`。
+   真机第一次失败时，先看 `Report.DB.category` 是 `first-block`、`mid-transfer` 还是
+   `host-interface`（后者是页面/桥接调用 WebUSB 失败，数据没发出去）。
 
 真机结论在 SIL-511/SIL-515 恢复后回填，并据此调整 `internal/uf` 的模型与测试期望——不为了
 让测试通过而改期望值。

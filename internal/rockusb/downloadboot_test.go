@@ -382,7 +382,7 @@ func TestDownloadBootClassifiesFirstPacketRejection(t *testing.T) {
 	dev := newScriptedDevice(nil)
 	dev.controlFn = func(_, _, _, index uint16, data []byte) (int, error) {
 		if index == RequestIndex471 {
-			return -1, errors.New("Failed to execute 'controlOut': A transfer error has occurred")
+			return -1, errors.New("Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred.")
 		}
 		return len(data), nil
 	}
@@ -410,6 +410,86 @@ func TestDownloadBootClassifiesFirstPacketRejection(t *testing.T) {
 	}
 	if got := len(dev.controlOuts()); got != 1 {
 		t.Errorf("control transfers = %d, want to stop after the first rejected packet", got)
+	}
+}
+
+func TestDownloadBootClassifiesHostInterfaceError(t *testing.T) {
+	// The page called a method WebUSB does not have (the real bug was
+	// device.controlOut; USBDevice only has controlTransferOut). Nothing was
+	// sent, so this must not be reported as a BootROM rejection with its
+	// "not a cable or browser problem" hint.
+	raw := rk3588Loader(t)
+	img, _ := ParseLoaderImage(raw)
+	dev := newScriptedDevice(nil)
+	dev.controlFn = func(_, _, _, index uint16, data []byte) (int, error) {
+		if index == RequestIndex471 {
+			return 0, errors.New("device.controlOut is not a function")
+		}
+		return len(data), nil
+	}
+	s := NewSession(dev, maskromLink(), Options{})
+
+	_, err := s.DownloadBoot(img, DBOptions{})
+	dbErr := dbErrOf(err)
+	if dbErr == nil || dbErr.Kind != DBHostInterface {
+		t.Fatalf("err = %v, want DBHostInterface", err)
+	}
+	if dbErr.Kind == DBBootromRejected {
+		t.Fatal("a JS interface failure never reached the device; it must not blame the BootROM")
+	}
+	if dbErr.Kind.String() != "DB_HOST_INTERFACE" || dbErr.Category() != "host-interface" {
+		t.Errorf("kind/category = %s/%q, want DB_HOST_INTERFACE/host-interface", dbErr.Kind, dbErr.Category())
+	}
+	if dbErr.Code != ErrRequestFail {
+		t.Errorf("code = %v, want %v", dbErr.Code, ErrRequestFail)
+	}
+	if !strings.Contains(dbErr.Detail, "device.controlOut is not a function") {
+		t.Errorf("detail must keep the original JS error: %q", dbErr.Detail)
+	}
+	if !strings.Contains(dbErr.Detail, "before any USB transfer") {
+		t.Errorf("detail must say no transfer happened: %q", dbErr.Detail)
+	}
+	hint := dbErr.Hint()
+	if !strings.Contains(hint, "WebUSB") || !strings.Contains(hint, "没有发到设备") {
+		t.Errorf("hint should point at the host interface, not the device: %q", hint)
+	}
+	for _, wrong := range []string{"BootROM 拒收了 loader", "不是 USB 线或浏览器的问题"} {
+		if strings.Contains(hint, wrong) {
+			t.Errorf("hint must not repeat the BootROM-rejection wording (%q): %q", wrong, hint)
+		}
+	}
+	if got := len(dev.controlOuts()); got != 1 {
+		t.Errorf("control transfers = %d, want to stop after the first failed call", got)
+	}
+}
+
+func TestClassifyDBErrorHostInterfaceMarkers(t *testing.T) {
+	ctx := &DBErrorContext{request: RequestIndex471, entry: 0, packet: 0, offset: 0, name: "UsbHead", firstPacket: true}
+	for _, msg := range []string{
+		"device.controlOut is not a function",
+		"TypeError: device.controlTransferOut is not a function",
+		"Cannot read properties of undefined (reading 'controlTransferOut')",
+		"Cannot read properties of null (reading 'transferOut')",
+		"controlTransferOut is not defined",
+		"USBDevice is not a constructor",
+		"undefined is not an object (evaluating 'device.controlTransferOut')",
+	} {
+		dbErr := classifyDBError(errors.New(msg), ctx, 2050, true)
+		if dbErr.Kind != DBHostInterface {
+			t.Errorf("%q classified as %s, want DBHostInterface", msg, dbErr.Kind)
+		}
+		if dbErr.Category() != "host-interface" {
+			t.Errorf("%q category = %q, want host-interface", msg, dbErr.Category())
+		}
+	}
+
+	// A real USB transfer error on the first packet is still the BootROM
+	// rejecting the loader's first block; the JS markers must not swallow it.
+	real := classifyDBError(
+		errors.New("Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred."),
+		ctx, 2050, true)
+	if real.Kind != DBBootromRejected || real.Category() != "first-block" {
+		t.Errorf("a real transfer error = %s/%q, want DBBootromRejected/first-block", real.Kind, real.Category())
 	}
 }
 

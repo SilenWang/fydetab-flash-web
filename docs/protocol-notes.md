@@ -216,6 +216,7 @@ RK3588 官方 loader 的三段长度（2048 / 51200 / 88064）都对 4096 取余
    |---|---|---|---|
    | `DB_BOOTROM_REJECTED` | `first-block` | 第 0 个数据块（index 0）的首包被拒 | ① loader 是否镜像自带 ② 是否干净上电周期 ③ 线材 |
    | `DB_TRANSFER_FAILED` | `mid-transfer` | 第 0 块已接受，之后（`Index >= 1` 或同块内后续包）中断 | 线材/供电、loader 截断 |
+   | `DB_HOST_INTERFACE` | `host-interface` | 页面 JS 接口调用失败（如 `device.controlOut is not a function`），数据没发到设备 | 页面/桥接实现或浏览器接口，不是 BootROM 拒收；反馈错误原文 |
    | `DB_LOADER_INVALID` | `loader-invalid` | 本地文件不是可用的 RKBOOT | 选的文件/镜像完整性 |
    | `DB_LOADER_CHIP_MISMATCH` | `loader-chip-mismatch` | loader 的 `supportChip` 与镜像 chip 不一致 | 用镜像自带 loader |
    | `DB_NOT_MASKROM` | `not-maskrom` | 设备不在裸 maskrom | 先回 maskrom |

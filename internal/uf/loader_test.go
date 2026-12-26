@@ -201,7 +201,7 @@ func TestRunSplitsFirstBlockRejectionFromMidTransfer(t *testing.T) {
 		conn := &rejectConnector{
 			inner: NewSimConnector(cfg),
 			after: 0,
-			err:   errors.New("Failed to execute 'controlOut': A transfer error has occurred."),
+			err:   errors.New("Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred."),
 		}
 
 		rep, err := runPlan(t, plan, layout, conn, testOptions())
