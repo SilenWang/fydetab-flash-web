@@ -318,6 +318,12 @@ category `loader-chip-mismatch`），**一次 `Open` 都不会发生**。这是�
 `{name, size, read(offset,length)}` 的形式交给 Go，`rkfw.OpenReaderAt` 分块读取，所以多 GiB 的镜像
 不会被整体搬进 wasm 内存；`ufRun` 的 `mock:true` 走 `uf.SimConnector`（同一状态机，不碰 USB）。
 
+页面侧的主机会话（`web/app/usb-host.js`）：每次 `open` 先释放同一 DevNo 上残留的旧会话、关掉上一个
+`close()` 没关成功的设备，claim 之后清一次两个 bulk endpoint 的 halt（`clearHalt`，设备端拒绝或无此 API
+时忽略），避免一次失败/取消后所有传输都报 `transfer error`；claim / selectAlt 失败时也会把半开的设备关掉。
+`uf.Run` 结束时无论 `r.dev` 是否为空都会调用 `conn.Close()`，取消（包括在等待重新枚举期间取消）不会把
+host 会话留到下一次运行。页面也消费了 worker 的 `uf-cancel` 回复，取消确认不会再等到 15 s 假超时。
+
 `Download Boot` 之后核心进入等待重新枚举：`waitForLoader` 立刻发一条带 `tag: "reenum-wait"` 的事件
 （页面据此马上弹出重新授权向导），看到 LOADER 后再发 `tag: "reenum-done"`（页面收起向导）。浏览器页面
 的默认等待窗口是 `uf.PageReenumTimeout`（60 s），CLI 默认仍是 `uf.DefaultReenumTimeout`（20 s）。

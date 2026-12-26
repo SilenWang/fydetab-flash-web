@@ -471,11 +471,15 @@ func (r *runner) newDevice(tr rockusb.Transport, link rockusb.Link) *device {
 }
 
 func (r *runner) closeDevice() {
-	if r.dev == nil {
-		return
-	}
 	r.dev = nil
-	_ = r.conn.Close()
+	// Always tell the connector, even when r.dev is nil: it owns the host
+	// session, and a run cancelled while waiting for the re-enumeration has
+	// no device wrapper left but may still hold one from the last poll. Close
+	// is idempotent (BridgeConnector.Close is a no-op without a session), and
+	// leaving a session behind could poison the next open (SIL-1383).
+	if r.conn != nil {
+		_ = r.conn.Close()
+	}
 }
 
 // --- pre-flight -------------------------------------------------------------

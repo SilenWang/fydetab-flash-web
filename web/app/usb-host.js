@@ -101,6 +101,12 @@ export function createWebUSBHost(usb = globalThis.navigator?.usb, { t = translat
 
   async function open(devNo, handle) {
     requireUsb();
+    // A DevNo is a slot, not a device. If a previous session is still there
+    // (a run that ended without closing, or a cancel before the old device
+    // disappeared), release it before the slot is reused: leaving the old
+    // instance open can keep the interface claimed and poison the next open.
+    if (sessions.has(devNo)) await close(devNo);
+
     let device = handles.get(handle);
     if (!device) {
       await list();
@@ -112,15 +118,42 @@ export function createWebUSBHost(usb = globalThis.navigator?.usb, { t = translat
     const iface = findRockusbInterface(device);
     if (!iface) throw new Error(t('usb-host.noBulk'));
 
-    await device.open();
-    if (!device.configuration) {
-      await device.selectConfiguration(iface.configurationValue);
-    }
-    await device.claimInterface(iface.interfaceNumber);
-    if (iface.alternateSetting) {
-      await device.selectAlternateInterface(iface.interfaceNumber, iface.alternateSetting);
+    // open() on a device Chrome still considers open rejects: a close that
+    // raced a disconnect can leave it that way, so close it first.
+    if (device.opened) await device.close().catch(() => {});
+    try {
+      await device.open();
+      if (!device.configuration) {
+        await device.selectConfiguration(iface.configurationValue);
+      }
+      await device.claimInterface(iface.interfaceNumber);
+      if (iface.alternateSetting) {
+        await device.selectAlternateInterface(iface.interfaceNumber, iface.alternateSetting);
+      }
+      // A failed transfer or an aborted session can leave a bulk endpoint
+      // halted on the host side, after which every transferOut/transferIn
+      // fails with "A transfer error has occurred" even though open and claim
+      // succeed (SIL-1383). Clear both endpoints before any transfer; a device
+      // whose endpoint is not halted accepts the request, and a browser or
+      // driver that refuses it must not break the open.
+      await clearHalt(device, 'out', iface.bulkOut);
+      await clearHalt(device, 'in', iface.bulkIn);
+    } catch (err) {
+      // Do not leave a half-opened device behind when a step fails.
+      await device.close().catch(() => {});
+      throw err;
     }
     sessions.set(devNo, { device, iface });
+  }
+
+  async function clearHalt(device, direction, endpoint) {
+    if (typeof device.clearHalt !== 'function') return;
+    try {
+      await device.clearHalt(direction, endpoint);
+    } catch {
+      // The endpoint may not be halted, or the device refuses CLEAR_FEATURE;
+      // the transfer path will report a real failure with its own message.
+    }
   }
 
   function session(devNo) {

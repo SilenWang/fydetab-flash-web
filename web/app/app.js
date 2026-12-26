@@ -55,7 +55,7 @@ const $ = (id) => document.getElementById(id);
 
 // Displayed in the first log line so a stale browser cache is easy to spot.
 // Must match the service worker cache version in sw.js (checked by pwa.test).
-const APP_VERSION = 'm4b-20';
+const APP_VERSION = 'm4b-21';
 
 // `pixi run dev` serves on a loopback host. A service worker there would keep
 // serving cached static files (cache-first) after the local source changed, so
@@ -446,6 +446,12 @@ function onWorkerMessage(event) {
     case 'uf-plan-result':
       // Plan replies must not go through the write panel: doing that showed
       // every successful plan as a failed write (SIL-515).
+      settle(msg);
+      break;
+    case 'uf-cancel':
+      // The cancel acknowledgement has no panel to render. Settle the pending
+      // request so it does not sit until its 15 s timeout and log a fake
+      // "core did not answer" error over a cancel that did work.
       settle(msg);
       break;
     case 'uf-event':
