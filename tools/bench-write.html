@@ -39,7 +39,7 @@
   function slowDevice(device, usbMs) {
     if (!(usbMs > 0)) return device;
     const wrapped = Object.create(device);
-    for (const name of ['transferOut', 'transferIn', 'controlOut']) {
+    for (const name of ['transferOut', 'transferIn', 'controlTransferOut']) {
       wrapped[name] = async (...args) => {
         await delay(usbMs);
         return device[name](...args);

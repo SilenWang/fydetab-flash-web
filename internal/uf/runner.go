@@ -73,7 +73,8 @@ type Report struct {
 	// date, chip check), recorded whether or not the device needed it.
 	Loader *LoaderReport `json:"loader,omitempty"`
 	// DB is set when Download Boot failed: the first-block/mid-transfer split
-	// the operator needs, with the loader block index the BootROM rejected.
+	// the operator needs, with the loader block index the BootROM rejected
+	// (or "host-interface" when the call never left the page).
 	DB           *DBFailReport `json:"dbFailure,omitempty"`
 	Reset        bool          `json:"reset"`
 	BytesWritten int64         `json:"bytesWritten"`
@@ -199,7 +200,9 @@ type LoaderReport struct {
 // DBFailReport is the Download Boot failure split the operator sees:
 // "first-block" means the BootROM received the loader's first data block and
 // refused it (loader/image mismatch or a dirty power-on cycle, in that order),
-// "mid-transfer" means the first block was accepted and a later one failed.
+// "mid-transfer" means the first block was accepted and a later one failed,
+// and "host-interface" means the page's WebUSB call itself failed, so nothing
+// was sent to the device at all.
 type DBFailReport struct {
 	Category  string `json:"category"`
 	Index     int    `json:"index"`

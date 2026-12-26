@@ -518,6 +518,12 @@ const (
 	DBTransferFailed
 	DBLoaderInvalid
 	DBLoaderChipMismatch
+	// DBHostInterface is a failure on the host side of the bridge: the page's
+	// JavaScript threw before WebUSB was called (for example
+	// "device.controlOut is not a function"). Nothing reached the device, so
+	// this must never be reported as a BootROM rejection — that classification
+	// sends the user chasing loaders and cables for a page bug.
+	DBHostInterface
 )
 
 func (k DBErrorKind) String() string {
@@ -532,6 +538,8 @@ func (k DBErrorKind) String() string {
 		return "DB_LOADER_INVALID"
 	case DBLoaderChipMismatch:
 		return "DB_LOADER_CHIP_MISMATCH"
+	case DBHostInterface:
+		return "DB_HOST_INTERFACE"
 	default:
 		return fmt.Sprintf("DB_ERROR(%d)", int(k))
 	}
@@ -561,7 +569,8 @@ type DBError struct {
 
 // Category is the machine-readable split the page and the report show:
 // "first-block" (BootROM rejected the first data block), "mid-transfer"
-// (a later block/packet failed), or one of the local loader/mode failures.
+// (a later block/packet failed), "host-interface" (the call never left the
+// page), or one of the local loader/mode failures.
 func (e *DBError) Category() string {
 	if e == nil {
 		return ""
@@ -577,6 +586,8 @@ func (e *DBError) Category() string {
 		return "loader-invalid"
 	case DBLoaderChipMismatch:
 		return "loader-chip-mismatch"
+	case DBHostInterface:
+		return "host-interface"
 	default:
 		return "unknown"
 	}
@@ -607,6 +618,8 @@ func (e *DBError) Hint() string {
 		return "loader 文件无法解析（RKBOOT tag / CRC-32 / 段表越界）：确认选的是镜像自带的 RKBOOT，而不是解压失败的半截文件。"
 	case DBLoaderChipMismatch:
 		return "loader 是为其他芯片构建的：RK3588 需要 chip=0x33353838（\"3588\"）的 loader。"
+	case DBHostInterface:
+		return "页面调用 WebUSB 接口失败（host 侧错误，数据没有发到设备）：这不是 BootROM 拒收，也不是 loader 错配——问题在页面/桥接实现或浏览器的 WebUSB 接口。请更新到最新页面后重试，并把这条错误原文反馈给维护者。"
 	default:
 		return ""
 	}
@@ -810,6 +823,35 @@ func (s *Session) vendorOutPendingZero(request uint16, ctx *DBErrorContext) *DBE
 	return nil
 }
 
+// hostInterfaceErrorMarkers are the substrings a JavaScript TypeError or
+// ReferenceError carries when page code calls a method that does not exist or
+// reads a field of undefined. They mean the call never reached WebUSB, so no
+// USB transfer happened and the device rejected nothing.
+var hostInterfaceErrorMarkers = []string{
+	"is not a function",
+	"is not a constructor",
+	"is not an object",
+	"is not defined",
+	"Cannot read properties of undefined",
+	"Cannot read properties of null",
+	"Cannot read property",
+}
+
+// isHostInterfaceError reports whether err was thrown by the page's JavaScript
+// layer rather than by a USB transfer.
+func isHostInterfaceError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, marker := range hostInterfaceErrorMarkers {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func classifyDBError(err error, ctx *DBErrorContext, length int, transportErr bool) *DBError {
 	code := ErrRequestFail
 	if isTimeout(err) {
@@ -819,7 +861,16 @@ func classifyDBError(err error, ctx *DBErrorContext, length int, transportErr bo
 	detail := fmt.Sprintf("vendor request 0x%04X index %d (%s) packet %d (offset %d, %d bytes): %v",
 		ctx.request, ctx.entry, orUnknown(ctx.name), ctx.packet, ctx.offset, length, err)
 	firstBlock := ctx.entry == 0
-	if ctx.firstPacket && transportErr {
+	switch {
+	case isHostInterfaceError(err):
+		// A JavaScript-level failure ("device.controlOut is not a function")
+		// never left the page: the device is not at fault, so report it as a
+		// host-side interface error instead of blaming the BootROM, loader or
+		// cable.
+		kind = DBHostInterface
+		detail = fmt.Sprintf("host interface call failed before any USB transfer (entry %d, %s, packet %d, %d bytes): %v",
+			ctx.entry, orUnknown(ctx.name), ctx.packet, length, err)
+	case ctx.firstPacket && transportErr:
 		// The stage-2/3 hardware finding, corrected: index(0) is the first
 		// DATA BLOCK of the loader file, not "the first USB request". The
 		// bytes reached the device and the BootROM refused them — a wrong

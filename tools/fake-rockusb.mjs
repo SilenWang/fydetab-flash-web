@@ -104,7 +104,7 @@ export function createFakeRockusbDevice({
     opened: false,
     claimed: [],
     stats: {
-      controlOut: 0,
+      controlTransferOut: 0,
       cbw: 0,
       writeBlocks: 0,
       writeBytes: 0,
@@ -141,8 +141,8 @@ export function createFakeRockusbDevice({
       pending = null;
     },
 
-    async controlOut(setup, data) {
-      device.stats.controlOut += 1;
+    async controlTransferOut(setup, data) {
+      device.stats.controlTransferOut += 1;
       return { status: 'ok', bytesWritten: bytesOf(data).byteLength };
     },
 

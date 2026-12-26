@@ -71,9 +71,15 @@ function fakeDevice({ vendorId = ROCKCHIP_VENDOR_ID, productId = 0x350b, submino
       device.calls.push(['transferIn', endpoint, length]);
       return { status: 'ok', data: new DataView(new Uint8Array(length).buffer) };
     },
-    async controlOut(setup, data) {
-      device.calls.push(['controlOut', setup, data.byteLength]);
+    async controlTransferOut(setup, data) {
+      device.calls.push(['controlTransferOut', setup, data.byteLength]);
+      // A stalled control transfer resolves with status 'stall' instead of
+      // rejecting, exactly like the real WebUSB API.
+      if (device.controlStall) return { status: 'stall', bytesWritten: 0 };
       return { status: 'ok', bytesWritten: data.byteLength };
+    },
+    async selectAlternateInterface(number, setting) {
+      device.calls.push(['selectAlternateInterface', number, setting]);
     },
     async reset() {
       device.calls.push(['reset']);
@@ -160,7 +166,7 @@ test('a stalled bulk OUT rejects, which the core maps to ERR_DEVICE_WRITE_FAILED
   await assert.rejects(host.bulkOut(1, raw.bulkOut, new Uint8Array(31)), /transfer error/);
 });
 
-test('vendor control OUT uses the WebUSB setup object', async () => {
+test('vendor control OUT uses the WebUSB setup object through controlTransferOut', async () => {
   const device = fakeDevice();
   const host = createWebUSBHost(fakeUsb([device]));
   const [raw] = await host.list();
@@ -168,11 +174,42 @@ test('vendor control OUT uses the WebUSB setup object', async () => {
 
   const result = await host.controlOut(1, 0x40, 0x0c, 0, 0x0471, new Uint8Array(2050));
   assert.equal(result.bytesWritten, 2050);
-  const [, setup, length] = device.calls.find((c) => c[0] === 'controlOut');
+  const [, setup, length] = device.calls.find((c) => c[0] === 'controlTransferOut');
   assert.deepEqual(setup, { requestType: 'vendor', recipient: 'device', request: 0x0c, value: 0, index: 0x0471 });
   assert.equal(length, 2050);
 
   await assert.rejects(host.controlOut(1, 0x80, 0x0c, 0, 0x0471, new Uint8Array(1)), /unsupported bmRequestType/);
+});
+
+test('the fake USBDevice mirrors the real WebUSB surface, not a controlOut of its own', () => {
+  // This is the guard that was missing when the page called device.controlOut:
+  // USBDevice has controlTransferOut(setup, data), never controlOut. A fake
+  // that invents the wrong method hides the bug from every test.
+  const device = fakeDevice();
+  for (const name of [
+    'open',
+    'close',
+    'selectConfiguration',
+    'claimInterface',
+    'releaseInterface',
+    'selectAlternateInterface',
+    'transferOut',
+    'transferIn',
+    'controlTransferOut',
+    'reset',
+  ]) {
+    assert.equal(typeof device[name], 'function', `fake USBDevice is missing ${name}()`);
+  }
+  assert.equal(device.controlOut, undefined, 'a fake USBDevice must not define controlOut');
+});
+
+test('a stalled control transfer rejects instead of reporting bytes written', async () => {
+  const device = fakeDevice();
+  device.controlStall = true;
+  const host = createWebUSBHost(fakeUsb([device]));
+  const [raw] = await host.list();
+  await host.open(1, raw.handle);
+  await assert.rejects(host.controlOut(1, 0x40, 0x0c, 0, 0x0471, new Uint8Array(2050)), /stall/);
 });
 
 test('opening an unknown handle explains the re-authorization step', async () => {

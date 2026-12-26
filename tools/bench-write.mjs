@@ -233,7 +233,7 @@ try {
       fakeDevice: 'tools/fake-rockusb.mjs (LOADER mode, writable in-memory flash, seeded RKNS IDB)',
       method:
         'real web/app/worker.js + wasm in a Chrome Worker; steady-state state item; ' +
-        'usbTransferMs delays each fake transferOut/transferIn/controlOut, hostCallMs delays each main-thread host call',
+        'usbTransferMs delays each fake transferOut/transferIn/controlTransferOut, hostCallMs delays each main-thread host call',
     },
     results,
   };

@@ -71,8 +71,9 @@ USB 请求——数据其实已经发到设备，是 BootROM 拒收。上游 `do
    日期；手动覆盖可以，但会被显式标记“非镜像自带”。
 2. 在打开设备前解析 LDR 头（`supportChip`、版本、日期）并与镜像 `chip` 比对，不一致就**拒绝发送 `db`**
    （`ERR_LOADER_MISMATCH`，category `loader-chip-mismatch`），并说明原因。
-3. 把 `db` 失败分成 `first-block`（index 0 被拒：先查 loader 错配，再查是否干净上电周期，最后才是线材）与
-   `mid-transfer`（第 0 块已被接受，之后中断：线材/供电/截断的 loader）。
+3. 把 `db` 失败分成 `first-block`（index 0 被拒：先查 loader 错配，再查是否干净上电周期，最后才是线材）、
+   `mid-transfer`（第 0 块已被接受，之后中断：线材/供电/截断的 loader）与 `host-interface`（页面/桥接调用
+   WebUSB 的 JS 接口报错，数据没发到设备，既不是 BootROM 拒收也不是 loader 错配）。
 
 细节与 LDR 头部字段见 [protocol-notes.md §11](protocol-notes.md#11-为什么必须用镜像自带的-loaderm3b-实测结论)。
 
