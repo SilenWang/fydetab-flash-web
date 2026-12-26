@@ -139,13 +139,15 @@ Windows 自动装回）。**同一时刻只能二选一**：WinUSB 生效时官�
 浏览器的 USB 权限绑在**设备实例**上，不是 VID/PID。`Download Boot` 之后：
 
 ```
-maskrom (2207:xxxx, bcdUSB bit0=0)  ──db──▶  重新枚举  ──▶  LOADER (2207:yyyy, bcdUSB bit0=1)
-                                                  └─ 旧实例消失，权限作废
+maskrom (2207:xxxx, bcdUSB bit0=0, 无名称)  ──db──▶  重新枚举  ──▶  LOADER (2207:350b, bcdUSB 0x0200, USB-MSC/rockchip)
+                                                                     └─ 旧实例消失，权限作废
 ```
 
-所以页面的流程是：`db` 成功 → 标记“等待重新枚举” → `connect` 事件触发自动 `ld` → 列表里没有设备
-（或 `open` 失败）→ **重连向导**让你点“重新授权”→ 选择 `0x2207` 设备 → 自动 `ld` → 徽章变
-`Loader` 才允许继续。同一件事在拔线、复位、写入中断后都会发生。
+所以页面的流程是：`db` 成功 → 核心发出 `reenum-wait` 事件，页面**立即**弹出**重连向导**（不等超时）→
+你点“重新授权”选 `0x2207` 设备（弹窗里的「Fuzhou Rockchip Electronics Company 提供的未知设备」就是
+LOADER 态的板子）→ 核心轮询看到 LOADER 后发 `reenum-done`，向导自动收起、继续写入。浏览器等待重新枚举的
+默认窗口是 60 s（`internal/uf.PageReenumTimeout`，CLI 仍是 20 s），足够点完授权。同一件事在拔线、复位、
+写入中断后都会发生。
 
 重连向导连续出现 3 次以上时，页面会提示回来查这份文档：那通常不是“再试一次”能解决的，而是
 驱动/线材/供电/udev 之一。

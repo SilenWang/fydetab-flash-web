@@ -450,17 +450,31 @@ func (m MediaMode) String() string {
 	}
 }
 
-// ModeFromDescriptor reproduces rkdeveloptool's mode detection (RKScan.cpp):
-// for VID 0x2207, bit 0 of bcdUSB is cleared in MASKROM and set in LOADER.
+// ModeFromDescriptor decides MASKROM vs LOADER from the USB descriptor.
+//
+// rkdeveloptool's rule (RKScan.cpp) only looks at bit 0 of bcdUSB for VID
+// 0x2207: clear in MASKROM, set in LOADER. Real RK3588 hardware (SIL-1383)
+// showed that is not sufficient: after Download Boot the LOADER re-enumerates
+// with bcdUSB 0x0200 (bit 0 still clear) and only the name strings give it
+// away (product "USB-MSC", serial "rockchip"), while the bare BootROM exposes
+// no product or serial string at all. So:
+//
+//   - bit 0 set → LOADER;
+//   - bit 0 clear and a non-empty productName or serialNumber → LOADER;
+//   - bit 0 clear and both strings empty → MASKROM.
+//
 // bcdUSB must be the packed value (major<<8 | minor<<4 | subminor).
-func ModeFromDescriptor(vendorID uint16, bcdUSB uint32) MediaMode {
+func ModeFromDescriptor(vendorID uint16, bcdUSB uint32, productName, serialNumber string) MediaMode {
 	if vendorID != RockchipVendorID {
 		return ModeUnknown
 	}
-	if bcdUSB&0x0001 == 0 {
-		return ModeMaskrom
+	if bcdUSB&0x0001 != 0 {
+		return ModeLoader
 	}
-	return ModeLoader
+	if strings.TrimSpace(productName) != "" || strings.TrimSpace(serialNumber) != "" {
+		return ModeLoader
+	}
+	return ModeMaskrom
 }
 
 // PackBCDUSB packs WebUSB's usbVersion triple into the raw bcdUSB value.

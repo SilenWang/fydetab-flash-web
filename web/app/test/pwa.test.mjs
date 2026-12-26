@@ -241,6 +241,21 @@ test('the page logs per-transfer traces and keeps the WRITE_LBA probe explicit',
   assert.match(app, /transferLimit: state\.transferLimit \?\? null/);
 });
 
+test('the page lists granted devices on load and prompts re-auth when db re-enumerates', () => {
+  const app = read('app.js');
+  // A reload must show already-authorised devices without a manual refresh.
+  assert.match(app, /async function rediscoverDevices\(\)/);
+  assert.match(app, /case 'ready':[\s\S]*?rediscoverDevices\(\)/, 'worker ready must run the device discovery');
+  assert.match(app, /refreshDeviceList\(\);/, 'main must list granted devices on load');
+  assert.match(app, /ui\.refresh\.addEventListener\('click', rediscoverDevices\)/);
+  // db re-enumeration is a tagged core event, not a 20 s wait or a guessed
+  // disconnect cause: show the prompt on reenum-wait, clear it on reenum-done.
+  assert.match(app, /if \(payload\.tag === 'reenum-wait'\)[\s\S]*?markReconnect\('db'\)/);
+  assert.match(app, /payload\.tag === 'reenum-done'[\s\S]*?clearReconnect\('db-complete'\)/);
+  assert.match(app, /state\.reconnect\.waitingLoader \? 'db' : 'error'/, 'a disconnect during the wait keeps the db cause');
+  assert.match(app, /state\.ufRunning && state\.reconnect\.waitingLoader/, 'a connect during the wait must not clear the prompt');
+});
+
 test('styles keep [hidden] authoritative', () => {
   const css = read('styles.css');
   assert.match(css, /\[hidden\]\s*\{[^}]*display:\s*none\s*!important/);

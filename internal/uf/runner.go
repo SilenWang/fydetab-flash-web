@@ -647,6 +647,13 @@ func (r *runner) bootIfNeeded(ctx context.Context) error {
 
 // waitForLoader polls the connector until the device comes back in LOADER mode.
 func (r *runner) waitForLoader(ctx context.Context) error {
+	// Tell the page immediately: the board has dropped off the bus to
+	// re-enumerate, and the browser will need the user to re-authorise the new
+	// USB instance before the next poll can open it. Waiting for the timeout
+	// (or a disconnect event that may carry the wrong cause) wasted the whole
+	// window (SIL-1383).
+	r.eventTagged(PhaseBoot, "info", "", EventTagReenumWait,
+		"设备正在重新枚举为 LOADER：请在页面提示中重新授权设备（选「Fuzhou Rockchip Electronics Company」的未知设备）")
 	deadline := r.opts.now().Add(r.opts.ReenumTimeout)
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -659,7 +666,8 @@ func (r *runner) waitForLoader(ctx context.Context) error {
 				r.dev = r.newDevice(tr, link)
 				r.rep.Device.Mode = link.Mode.String()
 				r.rep.Device.ReenumAttempts = attempt
-				r.event(PhaseBoot, "info", "", fmt.Sprintf("设备已重新枚举为 LOADER（第 %d 次尝试）", attempt))
+				r.eventTagged(PhaseBoot, "info", "", EventTagReenumDone,
+					fmt.Sprintf("设备已重新枚举为 LOADER（第 %d 次尝试）", attempt))
 				return nil
 			}
 			_ = r.conn.Close()
@@ -1487,6 +1495,12 @@ func (r *runner) progress(phase, item string, itemDone, itemTotal int64, note st
 
 func (r *runner) event(phase, level, item, message string) {
 	r.opts.event(Event{Phase: phase, Level: level, Item: item, Message: message})
+}
+
+// eventTagged emits an event the page can switch on by Tag, with the usual
+// human-readable message kept for the log.
+func (r *runner) eventTagged(phase, level, item, tag, message string) {
+	r.opts.event(Event{Phase: phase, Level: level, Item: item, Tag: tag, Message: message})
 }
 
 func readHint(code rockusb.ErrorCode) string {

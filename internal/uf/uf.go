@@ -41,6 +41,11 @@ const (
 	// re-authorize the new USB device instance, so this is longer than a USB
 	// timeout.
 	DefaultReenumTimeout = 20 * time.Second
+	// PageReenumTimeout is the browser page's default for the same wait. The
+	// page has to show a re-authorize prompt and wait for the user's click
+	// when Download Boot re-enumerates the board, so it gets three times the
+	// CLI default; run options (reenumTimeoutMs) can still override it.
+	PageReenumTimeout = 60 * time.Second
 	// DefaultReenumPoll is the re-enumeration poll interval.
 	DefaultReenumPoll = 500 * time.Millisecond
 
@@ -332,10 +337,22 @@ type Progress struct {
 	Note      string  `json:"note,omitempty"`
 }
 
+// Event tags a page can act on, independent of the human-readable message.
+const (
+	// EventTagReenumWait marks the start of the post-Download-Boot wait for
+	// the LOADER to re-enumerate. The page turns it into the re-authorize
+	// prompt right away instead of waiting for the run to time out.
+	EventTagReenumWait = "reenum-wait"
+	// EventTagReenumDone marks the LOADER being back; the page clears the
+	// prompt.
+	EventTagReenumDone = "reenum-done"
+)
+
 // Event is one human-readable log line.
 type Event struct {
 	Phase   string `json:"phase"`
 	Level   string `json:"level"` // info | warn | error
 	Item    string `json:"item,omitempty"`
+	Tag     string `json:"tag,omitempty"`
 	Message string `json:"message"`
 }

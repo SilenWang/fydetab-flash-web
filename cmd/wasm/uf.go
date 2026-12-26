@@ -148,6 +148,11 @@ func ufOptionsFromJS(v js.Value) (ufOptions, error) {
 	if n := v.Get("reenumTimeoutMs"); n.Type() == js.TypeNumber {
 		opts.ReenumTimeout = millis(int64(n.Int()))
 	}
+	if opts.ReenumTimeout <= 0 {
+		// The page has to prompt for and wait on a re-authorization click
+		// after Download Boot, so it gets longer than the CLI's 20 s default.
+		opts.ReenumTimeout = uf.PageReenumTimeout
+	}
 	opts.ProbeTransferLimit = v.Get("probeTransferLimit").Truthy()
 	if n := v.Get("probeLba"); n.Type() == js.TypeNumber {
 		lba := n.Float()

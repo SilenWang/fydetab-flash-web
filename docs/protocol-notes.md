@@ -112,15 +112,25 @@ M3a 起，`WRITE_LBA`/`ERASE_LBA`/`DEVICE_RESET` 的 CBW 布局与重试策略�
 
 ## 6. 设备模式判定
 
-`RKScan.cpp:390` 用 VID + `bcdUSB` 的低位区分模式：
+`RKScan.cpp:390` 用 VID + `bcdUSB` 的低位区分模式，但真机（SIL-1383）证明只靠 bit0 不够：
 
 - VID != `0x2207` → 不是 rockusb 设备；
-- `bcdUSB & 1 == 0` → **MASKROM**；
-- `bcdUSB & 1 == 1` → **LOADER**。
+- `bcdUSB & 1 == 1` → **LOADER**；
+- `bcdUSB & 1 == 0` 时再看名称字符串：
+  - `productName` 或 `serialNumber` 非空 → **LOADER**；
+  - 两者都为空 → **MASKROM**。
 
-WebUSB 只暴露 `usbVersionMajor/Minor/Subminor`，探针把它们拼回 `major<<8 | minor<<4 | subminor`
-再套用同一条规则。注意这个 bit0 不是真正的 USB 版本，而是 Rockchip 复用给模式的标记，所以页面会同时显示
-原始 `bcdUSB`、合成版本号和 `bit0`。
+真实样本（`internal/rockusb/testdata/`）：
+
+| 样本 | VID:PID | bcdUSB | productName / serialNumber | 模式 |
+|---|---|---|---|---|
+| `maskrom.device.json` | `2207:350b` | `0x0200` | 均为 `null`（裸 BootROM 不给名称字符串） | MASKROM |
+| `loader.device.json` | `2207:350b` | `0x0200` | `USB-MSC` / `rockchip`（db 后重新枚举） | LOADER |
+
+WebUSB 只暴露 `usbVersionMajor/Minor/Subminor`，探针与页面把它们拼回 `major<<8 | minor<<4 | subminor`
+再套用上面同一条规则。注意这个 bit0 不是真正的 USB 版本，而是 Rockchip 复用给模式的标记，所以页面会同时显示
+原始 `bcdUSB`、合成版本号和 `bit0`。规则实现在 `internal/rockusb.ModeFromDescriptor`（`ld`/`db`/写入
+路径共用），页面 `web/app/devices.js` 与只读探针 `web/probe/rockusb.js` 各有一份等价实现。
 
 ## 7. M0b 需要在真机上确认的问题
 
@@ -228,8 +238,8 @@ RK3588 官方 loader 的三段长度（2048 / 51200 / 88064）都对 4096 取余
 
 | 状态 | 判定 | 可做 |
 |---|---|---|
-| MASKROM | `bcdUSB bit0 == 0` | `ld`、`desc`、`db` |
-| LOADER | `bcdUSB bit0 == 1` | `ld`、`desc`、`cd`/`sd`、`info`（chip/flash/capability/storage） |
+| MASKROM | `bcdUSB bit0 == 0` 且无 product/serial 名称字符串 | `ld`、`desc`、`db` |
+| LOADER | `bcdUSB bit0 == 1`，或 `bcdUSB bit0 == 0` 但 product/serial 非空（RK3588 LOADER） | `ld`、`desc`、`cd`/`sd`、`info`（chip/flash/capability/storage） |
 
 `info` 在 MASKROM 下**在打开设备之前**就拒绝（`ERR_DEVICE_NOT_SUPPORT`），因为真机已经证明 5/5 条 CBW 都会被
 STALL；拒绝信息直接指向 `db`。`db` 成功后 `awaitingReenumeration = true`，下一条命中设备的命令（或 `ld`）会
@@ -320,7 +330,7 @@ source / name / offset / length / sha256 / version / buildTime / chip / chipChec
 
 - maskrom 下、`db` 成功之前，页面禁用所有会发 CBW 的按钮（`info` 等），并在自检清单里写明原因；
 - 写入流程的第一步就是 `db`；
-- 判断依据是 `bcdUSB bit0`（§6）以及本次上电后是否已经成功 `db`（设备重新枚举成 LOADER 即视为成功）。
+- 判断依据是 `bcdUSB bit0` + 名称字符串（§6）以及本次上电后是否已经成功 `db`（设备重新枚举成 LOADER 即视为成功）。
 
 规则实现在 `web/app/preflight.js`（`readOnlyGate` / `evaluatePreflight`），单测在
 `web/app/test/preflight.test.mjs`；`internal/device` 的 shell 也会在 maskrom 下、打开设备前拒绝 `info`。

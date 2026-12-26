@@ -5,8 +5,8 @@
 //
 //   - WebUSB knows every Rockchip device the user has authorised, with its
 //     VID:PID, serial, bcdUSB and re-enumeration events. It is the only source
-//     that survives `connect` / `disconnect`, and mode is read from bcdUSB
-//     bit 0 exactly like the protocol does.
+//     that survives `connect` / `disconnect`, and mode is read the same way
+//     internal/rockusb does: bcdUSB bit 0 plus the name-string fallback below.
 //   - The Go core knows what `ld` saw: the DevNo the shell selects with `cd`,
 //     plus the mode it read through the device. That DevNo is what `db`/`uf`
 //     act on, so a row without one is listed but not selectable for writing.
@@ -22,10 +22,16 @@ export const ROCKCHIP_VENDOR_ID = 0x2207;
 import { deviceMode } from './preflight.js';
 import { t as translate } from './i18n.js';
 
-/** modeFromBcdUsb follows the protocol's bit-0 convention. */
-export function modeFromBcdUsb(bcdUSB) {
+// modeFromBcdUsb follows the protocol's mode rule (internal/rockusb
+// ModeFromDescriptor): bcdUSB bit 0 is 1 for LOADER; with bit 0 clear, a
+// product or serial string still means LOADER, because the RK3588 LOADER
+// re-enumerates as bcdUSB 0x0200 with product "USB-MSC" / serial "rockchip"
+// while the bare BootROM exposes no name strings at all (SIL-1383).
+export function modeFromBcdUsb(bcdUSB, productName = '', serialNumber = '') {
   if (typeof bcdUSB !== 'number' || !Number.isFinite(bcdUSB)) return 'UNKNOWN';
-  return (bcdUSB & 1) === 1 ? 'LOADER' : 'MASKROM';
+  if ((bcdUSB & 1) === 1) return 'LOADER';
+  if (String(productName ?? '').trim() !== '' || String(serialNumber ?? '').trim() !== '') return 'LOADER';
+  return 'MASKROM';
 }
 
 export function modeLabel(mode) {
@@ -48,13 +54,16 @@ export function describeUsbDevice(device, index = 0) {
   const vendorId = device?.vendorId ?? 0;
   const productId = device?.productId ?? 0;
   const serialNumber = device?.serialNumber ?? '';
-  const bcdUSB = typeof device?.deviceVersionMajor === 'number'
-    ? device.deviceVersionMajor * 0x100 + (device.deviceVersionMinor ?? 0)
-    : undefined;
-  // WebUSB exposes neither bcdUSB directly; the page passes it in when it
-  // knows it (from the descriptors the Go core read), otherwise undefined.
-  const version = typeof device?.bcdUSB === 'number' ? device.bcdUSB : bcdUSB;
-  const mode = modeFromBcdUsb(version);
+  const productName = device?.productName ?? '';
+  // WebUSB exposes bcdUSB as the usbVersion triple (usbVersionMajor/Minor/
+  // Subminor). The page passes `bcdUSB` directly when it already knows it (the
+  // value the Go core read), and older mocks may only carry that field.
+  const packed =
+    typeof device?.usbVersionMajor === 'number'
+      ? ((device.usbVersionMajor << 8) | ((device.usbVersionMinor ?? 0) << 4) | (device.usbVersionSubminor ?? 0)) >>> 0
+      : undefined;
+  const version = typeof device?.bcdUSB === 'number' ? device.bcdUSB : packed;
+  const mode = modeFromBcdUsb(version, productName, serialNumber);
   return {
     key: `${hex4(vendorId)}:${hex4(productId)}:${serialNumber || 'noserial'}#${index}`,
     index,
@@ -62,7 +71,7 @@ export function describeUsbDevice(device, index = 0) {
     vendorId,
     productId,
     serialNumber,
-    productName: device?.productName ?? '',
+    productName,
     bcdUSB: typeof version === 'number' ? version : null,
     mode,
     modeLabel: modeLabel(mode),

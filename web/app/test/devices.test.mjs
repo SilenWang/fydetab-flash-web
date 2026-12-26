@@ -8,6 +8,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 // The checks below assert the Chinese copy, so pin the language instead of
 // depending on the machine's navigator.languages.
@@ -26,24 +27,87 @@ import {
   selectedDevice,
 } from '../devices.js';
 
-function usbDevice({ serialNumber = 'SN1', productId = 0x350b, vendorId = ROCKCHIP_VENDOR_ID, bcdUSB } = {}) {
-  return { vendorId, productId, serialNumber, productName: 'Fydetab Duo', bcdUSB };
+function usbDevice({
+  serialNumber = 'SN1',
+  productName = 'Fydetab Duo',
+  productId = 0x350b,
+  vendorId = ROCKCHIP_VENDOR_ID,
+  bcdUSB,
+  usbVersionMajor,
+  usbVersionMinor,
+  usbVersionSubminor,
+} = {}) {
+  return { vendorId, productId, serialNumber, productName, bcdUSB, usbVersionMajor, usbVersionMinor, usbVersionSubminor };
 }
 
-test('mode follows the protocol bit: bcdUSB bit0=1 is LOADER', () => {
+// A bare BootROM exposes no name strings at all (real MASKROM sample).
+function maskromDevice(extra = {}) {
+  return usbDevice({ bcdUSB: 0x0200, productName: '', serialNumber: '', ...extra });
+}
+
+// The RK3588 LOADER re-enumerates with bcdUSB 0x0200 and only its names tell
+// it apart (real post-Download-Boot sample: USB-MSC / rockchip).
+function loaderDevice(extra = {}) {
+  return usbDevice({ bcdUSB: 0x0200, productName: 'USB-MSC', serialNumber: 'rockchip', ...extra });
+}
+
+// realUsbDevice turns one probe-export device fixture into the object shape a
+// real USBDevice exposes (usbVersion triple, no bcdUSB field).
+function realUsbDevice(name) {
+  const raw = JSON.parse(readFileSync(new URL(`../../../internal/rockusb/testdata/${name}`, import.meta.url), 'utf8'));
+  const descriptor = raw.usbDescriptor;
+  const [usbVersionMajor, usbVersionMinor, usbVersionSubminor] = descriptor.usbVersion.split('.').map(Number);
+  return {
+    vendorId: Number.parseInt(descriptor.vendorId, 16),
+    productId: Number.parseInt(descriptor.productId, 16),
+    usbVersionMajor,
+    usbVersionMinor,
+    usbVersionSubminor,
+    productName: descriptor.productName,
+    serialNumber: descriptor.serialNumber,
+  };
+}
+
+test('mode follows bcdUSB bit 0 plus the RK3588 name-string fallback', () => {
+  // bit 0 clear and no name strings: the bare BootROM.
   assert.equal(modeFromBcdUsb(0x0200), 'MASKROM');
-  assert.equal(modeFromBcdUsb(0x0201), 'LOADER');
+  assert.equal(modeFromBcdUsb(0x0200, '', ''), 'MASKROM');
+  assert.equal(modeFromBcdUsb(0x0200, '  ', '\t'), 'MASKROM');
   assert.equal(modeFromBcdUsb(0x0110), 'MASKROM');
+  // bit 0 set: LOADER, names or not.
+  assert.equal(modeFromBcdUsb(0x0201), 'LOADER');
+  assert.equal(modeFromBcdUsb(0x0201, 'USB-MSC', 'rockchip'), 'LOADER');
+  // The real post-Download-Boot sample: bcdUSB 0x0200, USB-MSC / rockchip.
+  assert.equal(modeFromBcdUsb(0x0200, 'USB-MSC', 'rockchip'), 'LOADER');
+  assert.equal(modeFromBcdUsb(0x0200, 'USB-MSC', ''), 'LOADER');
+  assert.equal(modeFromBcdUsb(0x0200, '', 'rockchip'), 'LOADER');
+  // Without a bcdUSB the mode stays unknown rather than guessing.
   assert.equal(modeFromBcdUsb(undefined), 'UNKNOWN');
   assert.equal(modeFromBcdUsb(null), 'UNKNOWN');
 });
 
-test('a described device carries every field the list shows', () => {
-  const maskrom = describeUsbDevice(usbDevice({ bcdUSB: 0x0200 }), 0);
-  assert.equal(maskrom.key, '0x2207:0x350b:SN1#0');
+test('the two real descriptors from the hardware report decide mode by name strings', () => {
+  const maskrom = describeUsbDevice(realUsbDevice('maskrom.device.json'), 0);
+  assert.equal(maskrom.bcdUSB, 0x0200);
   assert.equal(maskrom.mode, 'MASKROM');
   assert.equal(maskrom.modeLabel, 'Maskrom');
-  assert.equal(maskrom.serialNumber, 'SN1');
+  assert.equal(maskrom.needsDownloadBoot, true);
+
+  const loader = describeUsbDevice(realUsbDevice('loader.device.json'), 0);
+  assert.equal(loader.bcdUSB, 0x0200, 'the RK3588 LOADER still reports bcdUSB 0x0200');
+  assert.equal(loader.mode, 'LOADER');
+  assert.equal(loader.modeLabel, 'Loader');
+  assert.equal(loader.needsDownloadBoot, false);
+  assert.equal(loader.productName, 'USB-MSC');
+  assert.equal(loader.serialNumber, 'rockchip');
+});
+
+test('a described device carries every field the list shows', () => {
+  const maskrom = describeUsbDevice(maskromDevice(), 0);
+  assert.equal(maskrom.key, '0x2207:0x350b:noserial#0');
+  assert.equal(maskrom.mode, 'MASKROM');
+  assert.equal(maskrom.modeLabel, 'Maskrom');
+  assert.equal(maskrom.serialNumber, '');
   assert.equal(maskrom.bcdUSB, 0x0200);
   assert.equal(maskrom.flashable, true);
   assert.equal(maskrom.needsDownloadBoot, true);
@@ -54,7 +118,20 @@ test('a described device carries every field the list shows', () => {
   assert.equal(loader.needsDownloadBoot, false);
   assert.equal(loader.key, '0x2207:0x350b:SN2#1');
 
-  const unknown = describeUsbDevice(usbDevice({}), 2);
+  // bcdUSB is packed from the usbVersion triple when WebUSB does not carry a
+  // bcdUSB field (the real USBDevice shape).
+  const packed = describeUsbDevice(usbDevice({ usbVersionMajor: 2, usbVersionMinor: 0, usbVersionSubminor: 1 }), 2);
+  assert.equal(packed.bcdUSB, 0x0201);
+  assert.equal(packed.mode, 'LOADER');
+
+  const unnamedPacked = describeUsbDevice(
+    usbDevice({ usbVersionMajor: 2, usbVersionMinor: 0, usbVersionSubminor: 0, productName: '', serialNumber: '' }),
+    3,
+  );
+  assert.equal(unnamedPacked.bcdUSB, 0x0200);
+  assert.equal(unnamedPacked.mode, 'MASKROM');
+
+  const unknown = describeUsbDevice(usbDevice({}), 4);
   assert.equal(unknown.mode, 'UNKNOWN');
   assert.equal(unknown.flashable, false);
 });
@@ -90,32 +167,39 @@ test('listUsbDevices lists every Rockchip device and explains an empty or missin
   assert.equal(throwing.ok, false);
   assert.match(throwing.reason, /permission store unavailable/);
 
-  // bcdUSB is not on USBDevice: the page passes what the core read.
-  const versioned = await listUsbDevices({ getDevices: async () => [usbDevice({ bcdUSB: 0x0201 })] });
+  // WebUSB reports bcdUSB as the usbVersion triple; the page packs it itself.
+  const versioned = await listUsbDevices({
+    getDevices: async () => [usbDevice({ usbVersionMajor: 2, usbVersionMinor: 0, usbVersionSubminor: 1 })],
+  });
   assert.equal(versioned.devices[0].mode, 'LOADER');
+
+  // And a post-db LOADER (0x0200 + USB-MSC/rockchip) is listed as LOADER, not
+  // as a second MASKROM board.
+  const relisted = await listUsbDevices({ getDevices: async () => [loaderDevice()] });
+  assert.equal(relisted.devices[0].mode, 'LOADER');
 });
 
 test('the WebUSB rows and the core ld rows merge on serial and VID:PID', () => {
   const usbRows = [
-    describeUsbDevice(usbDevice({ serialNumber: 'SN1', bcdUSB: 0x0200 }), 0),
-    describeUsbDevice(usbDevice({ serialNumber: 'SN2', bcdUSB: 0x0200 }), 1),
+    describeUsbDevice(maskromDevice({ productId: 0x350a }), 0),
+    describeUsbDevice(loaderDevice(), 1),
   ];
   const shellState = {
     devices: [
-      { devNo: 1, vendorId: ROCKCHIP_VENDOR_ID, productId: 0x350b, serialNumber: 'SN2', bcdUSB: 0x0201, mode: 2, modeLabel: 'Loader' },
+      { devNo: 1, vendorId: ROCKCHIP_VENDOR_ID, productId: 0x350b, serialNumber: 'rockchip', bcdUSB: 0x0200, mode: 2, modeLabel: 'Loader' },
     ],
     current: 1,
   };
   const merged = mergeShellState(usbRows, shellState);
   assert.equal(merged.length, 2);
-  const matched = merged.find((row) => row.serialNumber === 'SN2');
+  const matched = merged.find((row) => row.serialNumber === 'rockchip');
   assert.equal(matched.devNo, 1, 'the shell DevNo is what cd/db act on');
   assert.equal(matched.mode, 'LOADER', 'the core read the mode through the device; it wins');
   assert.equal(matched.needsDownloadBoot, false);
   assert.equal(matched.selected, true);
   assert.equal(matched.source, 'usb+shell');
 
-  const unmatched = merged.find((row) => row.serialNumber === 'SN1');
+  const unmatched = merged.find((row) => row.serialNumber === '');
   assert.equal(unmatched.devNo, null);
   assert.equal(unmatched.mode, 'MASKROM');
 });
@@ -172,14 +256,20 @@ test('after db the board re-enumerates: match by serial, never by stale key', ()
 });
 
 test('a device row shows VID:PID, serial, bcdUSB and what it needs next', () => {
-  const maskrom = describeUsbDevice(usbDevice({ bcdUSB: 0x0200 }), 0);
+  const maskrom = describeUsbDevice(maskromDevice(), 0);
   const lines = deviceSummaryLines({ ...maskrom, devNo: 1 });
   assert.match(lines[0], /0x2207:0x350b/);
   assert.match(lines[0], /Maskrom/);
   assert.match(lines[0], /DevNo=1/);
-  assert.match(lines[1], /SN1/);
+  assert.match(lines[1], /未提供/);
   assert.match(lines[1], /0x0200/);
   assert.match(lines[1], /Download Boot/);
+
+  const loader = describeUsbDevice(loaderDevice(), 0);
+  const loaderLines = deviceSummaryLines(loader);
+  assert.match(loaderLines[0], /Loader/);
+  assert.match(loaderLines[1], /rockchip/);
+  assert.doesNotMatch(loaderLines[1], /Download Boot/);
 
   const unknown = deviceSummaryLines(describeUsbDevice(usbDevice({}), 0));
   assert.match(unknown.at(-1), /不能写入/);

@@ -55,7 +55,7 @@ const $ = (id) => document.getElementById(id);
 
 // Displayed in the first log line so a stale browser cache is easy to spot.
 // Must match the service worker cache version in sw.js (checked by pwa.test).
-const APP_VERSION = 'm4b-18';
+const APP_VERSION = 'm4b-19';
 
 // `pixi run dev` serves on a loopback host. A service worker there would keep
 // serving cached static files (cache-first) after the local source changed, so
@@ -237,7 +237,7 @@ const state = {
   wake: { status: WAKE_STATUS.IDLE, enabled: true, supported: true, active: false, reason: '' },
   wakeLogged: null,
   errors: [],
-  reconnect: { needed: false, cause: '', attempts: 0, since: null },
+  reconnect: { needed: false, cause: '', attempts: 0, since: null, waitingLoader: false },
   install: { event: null, installed: false },
   sw: { registration: null, updateReady: false, hadController: false, reloading: false },
 };
@@ -428,6 +428,9 @@ function onWorkerMessage(event) {
       state.coreVersion = msg.version;
       log.info('core', t('core.ready', { version: msg.version }));
       updateButtons();
+      // A reload used to show an empty list until the user pressed refresh:
+      // list already-authorised devices and let the core run `ld` by itself.
+      rediscoverDevices();
       break;
     case 'result':
       settle(msg);
@@ -1348,6 +1351,14 @@ async function refreshDeviceList() {
   renderDevices();
 }
 
+/** rediscoverDevices re-lists the WebUSB view and asks the core for `ld`, so
+ *  the DevNo, mode and selection stay in one place. Safe to call on load: it
+ *  only reads already-authorised devices and never opens the picker. */
+async function rediscoverDevices() {
+  await refreshDeviceList();
+  if (state.ready) await runLine('ld');
+}
+
 function renderDevices() {
   const rows = mergeShellState(state.usbDevices, state.deviceState);
   state.deviceRows = rows;
@@ -1440,8 +1451,7 @@ async function authorize() {
   try {
     const device = await navigator.usb.requestDevice({ filters: [{ vendorId: ROCKCHIP_VENDOR_ID }] });
     log.info('device', t('device.authorized', { name: device.productName || t('device.rockchip') }));
-    await refreshDeviceList();
-    await runLine('ld');
+    await rediscoverDevices();
   } catch (err) {
     if (err.name === 'NotFoundError') {
       log.warn('device', t('device.authCancelled'));
@@ -1465,6 +1475,7 @@ function markReconnect(cause) {
 }
 
 function clearReconnect(reason) {
+  state.reconnect.waitingLoader = false;
   if (!state.reconnect.needed) return;
   state.reconnect.needed = false;
   state.reconnect.cause = '';
@@ -1607,6 +1618,7 @@ async function startWrite() {
   state.ufProgress = 0;
   state.writeDone = false;
   state.transferLimit = null;
+  state.reconnect.waitingLoader = false;
   state.write = { startedAt: performance.now(), phase: '', speed: 0, lastPercent: 0 };
   clearWriteFailure();
   ui.writeProgress.hidden = false;
@@ -1668,6 +1680,15 @@ function renderUfEvent(msg) {
   if (msg.kind === 'event') {
     const level = payload.level === 'warn' ? 'warn' : payload.level === 'error' ? 'error' : 'info';
     log.add(level, 'write', payload.message);
+    // The core is waiting for the board to come back as LOADER: show the
+    // re-authorize prompt now, not when the wait times out (SIL-1383).
+    if (payload.tag === 'reenum-wait') {
+      state.reconnect.waitingLoader = true;
+      markReconnect('db');
+    } else if (payload.tag === 'reenum-done') {
+      state.reconnect.waitingLoader = false;
+      clearReconnect('db-complete');
+    }
   } else if (msg.kind === 'progress') {
     state.ufProgress = payload.percent ?? 0;
     renderWriteProgress(payload);
@@ -1702,6 +1723,7 @@ function renderUfResult(result) {
   // screen sleep again.
   wakeLock.release();
   const run = result.run;
+  state.reconnect.waitingLoader = false;
   // Both are worth having even on a failed run: the probe outcome says which
   // WRITE_LBA size was adopted, and the trace summary says how much of the
   // transfer trace the log actually holds.
@@ -1739,6 +1761,7 @@ function renderUfResult(result) {
   }
   if (run.error) renderRunFailure(run.error);
   if (run.ok) {
+    clearReconnect('write-complete');
     state.dbDone = true;
     state.writeDone = true;
     ui.writeBar.style.width = '100%';
@@ -2127,10 +2150,7 @@ function wireEvents() {
     renderReconnect();
   });
   ui.reconnectDismiss.addEventListener('click', () => clearReconnect('dismissed'));
-  ui.refresh.addEventListener('click', async () => {
-    await refreshDeviceList();
-    await runLine('ld');
-  });
+  ui.refresh.addEventListener('click', rediscoverDevices);
 
   ui.writeButton.addEventListener('click', startWrite);
   ui.cancelWrite.addEventListener('click', cancelWrite);
@@ -2156,16 +2176,19 @@ function wireEvents() {
 
   const usb = globalThis.navigator?.usb;
   usb?.addEventListener('connect', async () => {
-    clearReconnect('device-connected');
-    await refreshDeviceList();
-    if (state.ready) await runLine('ld');
+    // A db re-enumeration reconnects the board as LOADER, but the new USB
+    // instance is not authorised yet: keep the re-authorize prompt up while
+    // the core is still waiting for it.
+    if (!(state.ufRunning && state.reconnect.waitingLoader)) clearReconnect('device-connected');
+    await rediscoverDevices();
   });
   usb?.addEventListener('disconnect', async () => {
     log.warn('device', t('device.disconnected'));
     state.dbDone = false;
-    markReconnect(state.ufRunning ? 'error' : 'unplug');
-    await refreshDeviceList();
-    if (state.ready) await runLine('ld');
+    // A disconnect while the core is waiting for the LOADER is the expected
+    // mode switch, not a failed write.
+    markReconnect(state.ufRunning ? (state.reconnect.waitingLoader ? 'db' : 'error') : 'unplug');
+    await rediscoverDevices();
   });
 
   globalThis.addEventListener?.('beforeinstallprompt', (event) => {
@@ -2208,6 +2231,9 @@ async function main() {
   renderDevices();
   renderChecklist();
   updateButtons();
+  // Show already-authorised devices right away; the core's `ld` follows when
+  // the worker reports ready.
+  refreshDeviceList();
   startWorker();
   loadCatalogIntoUI();
   restoreDirectory();

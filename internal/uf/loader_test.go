@@ -293,13 +293,16 @@ func (b *simBridge) mode() rockusb.MediaMode {
 
 func (b *simBridge) raw(handle string, mode rockusb.MediaMode) deviceapi.RawInfo {
 	sub := uint8(0)
+	product := ""
 	if mode == rockusb.ModeLoader {
 		sub = 1
+		product = "USB-MSC"
 	}
+	// A bare maskrom exposes no product string; only the LOADER has one.
 	return deviceapi.RawInfo{
 		VendorID: rockusb.RockchipVendorID, ProductID: 0x350b,
 		USBVersionMajor: 2, USBVersionMinor: 0, USBVersionSubminor: sub,
-		ProductName: "sim", InterfaceNumber: 0, InterfaceClass: 0xff,
+		ProductName: product, InterfaceNumber: 0, InterfaceClass: 0xff,
 		BulkIn: 0x81, BulkOut: 0x02, Handle: handle,
 	}
 }

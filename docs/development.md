@@ -80,7 +80,7 @@ pixi run test
 本地用 `pixi run dev` 启动静态服务后打开 `http://localhost:5174/app/`（探测参数 `?probe=1`
 加在本地 URL 上，如 `http://localhost:5174/app/?probe=1`）。需要上线时由用户明确批准的渠道单独处理。
 
-Service Worker 缓存版本在 `web/app/sw.js` 的 `VERSION`（当前 `m4b-18`），与 `web/app/app.js` 的
+Service Worker 缓存版本在 `web/app/sw.js` 的 `VERSION`（当前 `m4b-19`），与 `web/app/app.js` 的
 `APP_VERSION` 必须一致（`pwa.test.mjs` 检查）。每次修改页面资源时同步递增，旧缓存会在新
 worker `activate` 时清掉。
 

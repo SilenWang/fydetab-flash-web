@@ -125,12 +125,20 @@ test('decodeStorage picks the lowest set bit as the active medium', () => {
   assert.equal(empty.currentName, null);
 });
 
-test('mode detection follows RSKScan bit-0 convention', () => {
+test('mode detection follows bcdUSB bit 0 plus the RK3588 name-string fallback', () => {
   assert.equal(packBCDUSB(2, 0, 0), 0x0200);
   assert.equal(packBCDUSB(2, 0, 1), 0x0201);
+  // bit 0 clear with no names is the bare BootROM.
   assert.equal(modeFromDescriptor(0x2207, 0x0200), 'MASKROM');
+  assert.equal(modeFromDescriptor(0x2207, 0x0200, '', ''), 'MASKROM');
+  // bit 0 set is LOADER.
   assert.equal(modeFromDescriptor(0x2207, 0x0201), 'LOADER');
-  assert.equal(modeFromDescriptor(0x1234, 0x0200), 'UNKNOWN');
+  // The real post-Download-Boot sample: bcdUSB 0x0200 but USB-MSC / rockchip.
+  assert.equal(modeFromDescriptor(0x2207, 0x0200, 'USB-MSC', 'rockchip'), 'LOADER');
+  assert.equal(modeFromDescriptor(0x2207, 0x0200, 'USB-MSC', ''), 'LOADER');
+  assert.equal(modeFromDescriptor(0x2207, 0x0200, '', 'rockchip'), 'LOADER');
+  assert.equal(modeFromDescriptor(0x2207, 0x0200, '  ', '\t'), 'MASKROM');
+  assert.equal(modeFromDescriptor(0x1234, 0x0200, 'USB-MSC', 'rockchip'), 'UNKNOWN');
 });
 
 test('only whitelisted read commands may ever be written', () => {

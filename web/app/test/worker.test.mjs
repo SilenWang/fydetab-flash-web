@@ -238,4 +238,12 @@ test('a uf-run streams transfer traces and passes the WRITE_LBA probe options th
   assert.ok(withTiming, 'no 1024-sector WRITE_LBA data transfer reached the page');
   assert.equal(typeof withTiming.payload.durationMs, 'number');
   assert.ok(withTiming.payload.durationMs >= 0);
+
+  // The Download Boot re-enumeration window is tagged for the page prompt:
+  // reenum-wait right when the wait starts, reenum-done once LOADER is back.
+  const tags = messages
+    .filter((m) => m.type === 'uf-event' && m.id === id && m.kind === 'event')
+    .map((m) => m.payload.tag)
+    .filter(Boolean);
+  assert.deepEqual(tags, ['reenum-wait', 'reenum-done'], 'the page prompt needs both re-enumeration tags');
 });
