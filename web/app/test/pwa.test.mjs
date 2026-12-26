@@ -256,6 +256,25 @@ test('the page lists granted devices on load and prompts re-auth when db re-enum
   assert.match(app, /state\.ufRunning && state\.reconnect\.waitingLoader/, 'a connect during the wait must not clear the prompt');
 });
 
+test('the uf-cancel acknowledgement is consumed instead of timing out', () => {
+  const app = read('app.js');
+  // worker.js replies to uf-cancel with { type: 'uf-cancel', result }; without
+  // a case here the pending request sat until its 15 s timeout and logged a
+  // fake "core did not answer" over a cancel that had worked (SIL-1383).
+  assert.match(app, /case 'uf-cancel':[\s\S]*?settle\(msg\)/);
+});
+
+test('a failed write remembers its next item so the next start resumes there', () => {
+  const app = read('app.js');
+  assert.match(app, /resumeItem: ''/, 'state must carry the resume item');
+  assert.match(app, /if \(state\.resumeItem\) opts\.startItem = state\.resumeItem;/, 'startWrite must pass startItem');
+  assert.match(app, /state\.resumeItem = run\?\.error\?\.nextItem \?\? ''/, 'a failed run must record nextItem');
+  assert.match(app, /state\.resumeItem = '';\s*\n\s*state\.dbDone = true/, 'a successful run must clear the resume item');
+  // Probe attempt details (first mismatch offset + sha, CSW-only note) reach
+  // the page log instead of a bare ✓/✗.
+  assert.match(app, /a\.detail \? `（\$\{a\.detail\}）` : ''/);
+});
+
 test('styles keep [hidden] authoritative', () => {
   const css = read('styles.css');
   assert.match(css, /\[hidden\]\s*\{[^}]*display:\s*none\s*!important/);

@@ -112,6 +112,10 @@ type ufOptions struct {
 	Retries       int
 	Timeout       time.Duration
 	ReenumTimeout time.Duration
+	// StartItem resumes a failed write at that item: every item before it is
+	// skipped and the item itself is rewritten from its start. The page sets
+	// it from the previous run's nextItem.
+	StartItem string
 	// ProbeTransferLimit/ProbeLBA are the explicit WRITE_LBA size probe (方案 2).
 	// Both default off/zero, which leaves the write path at the 128-sector
 	// default; the page only sets them when asked to with a URL parameter.
@@ -141,6 +145,13 @@ func ufOptionsFromJS(v js.Value) (ufOptions, error) {
 	}
 	if n := v.Get("retries"); n.Type() == js.TypeNumber {
 		opts.Retries = n.Int()
+	} else {
+		// Same default as the CLI's --retries: one extra attempt for a timed
+		// out or transiently interrupted USB transfer.
+		opts.Retries = 1
+	}
+	if s := v.Get("startItem"); s.Type() == js.TypeString {
+		opts.StartItem = s.String()
 	}
 	if n := v.Get("timeoutMs"); n.Type() == js.TypeNumber {
 		opts.Timeout = millis(int64(n.Int()))
@@ -455,6 +466,7 @@ func ufRun(_ js.Value, args []js.Value) any {
 			SkipSignatureCheck: opts.Mock,
 			SkipReadback:       opts.Mock,
 			Retries:            opts.Retries,
+			StartItem:          opts.StartItem,
 			ChunkSize:          opts.ChunkSize,
 			EraseTail:          mustEraseMode(opts.EraseTail),
 			NoReset:            opts.NoReset,

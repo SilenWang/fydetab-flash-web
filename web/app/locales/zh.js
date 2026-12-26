@@ -186,6 +186,8 @@ export default {
   'write.step.cable': '换一根数据线或换一个 USB 口；仍不行请导出日志。',
   'write.title.running': '刷写中…',
   'write.title.done': '刷写完成',
+  'write.resuming': '从 {item} 续刷：跳过之前已完成的 item，该项从头重写',
+  'write.resumeNext': '写入停在 {item}：重新连接并重新授权后再点「开始刷写」，会从该项续刷（之前完成的 item 不会重写）',
   'write.probeOff': 'WRITE_LBA 上限探测：关闭（默认 128 扇区）',
   'write.probeOn': 'WRITE_LBA 上限探测：开启（安全区 LBA {lba}）',
   'write.probeOnAuto': 'WRITE_LBA 上限探测：开启（安全区由计划自动选择）',

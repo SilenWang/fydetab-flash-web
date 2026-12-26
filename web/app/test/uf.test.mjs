@@ -145,6 +145,32 @@ test('the wasm core plans and executes a write with the image-embedded loader', 
     );
     // Default path: no probe, so the report carries no TransferLimit at all.
     assert.equal(res.run.transferLimit, undefined, 'the probe must stay off by default');
+    // The page's default retry budget matches the CLI's --retries=1, so a
+    // timed-out or transiently interrupted transfer gets one extra attempt.
+    assert.equal(res.run.retries, 1);
+  });
+
+  await t.test('startItem resumes at that item and skips the ones before it', async () => {
+    const api = await bootCore();
+    const demo = await demoImage(api);
+    const res = JSON.parse(
+      await api.ufRun(demo.source, { mock: true, eraseTail: 'none', chunkSize: 1 << 20, startItem: 'state' }),
+    );
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.run.resumed, true);
+    assert.deepEqual([...(res.run.skippedItems ?? [])].sort(), ['boot', 'uboot']);
+    assert.deepEqual(
+      res.run.items.map((it) => [it.name, it.status]),
+      [
+        ['uboot', 'skipped'],
+        ['boot', 'skipped'],
+        ['state', 'ok'],
+      ],
+    );
+
+    const bad = JSON.parse(await api.ufRun(demo.source, { mock: true, eraseTail: 'none', startItem: 'no-such-item' }));
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /no-such-item|not in the plan/);
   });
 
   await t.test('the WRITE_LBA limit probe is explicit and reports what it adopted', async () => {

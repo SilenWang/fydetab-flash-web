@@ -471,11 +471,15 @@ func (r *runner) newDevice(tr rockusb.Transport, link rockusb.Link) *device {
 }
 
 func (r *runner) closeDevice() {
-	if r.dev == nil {
-		return
-	}
 	r.dev = nil
-	_ = r.conn.Close()
+	// Always tell the connector, even when r.dev is nil: it owns the host
+	// session, and a run cancelled while waiting for the re-enumeration has
+	// no device wrapper left but may still hold one from the last poll. Close
+	// is idempotent (BridgeConnector.Close is a no-op without a session), and
+	// leaving a session behind could poison the next open (SIL-1383).
+	if r.conn != nil {
+		_ = r.conn.Close()
+	}
 }
 
 // --- pre-flight -------------------------------------------------------------
@@ -842,6 +846,21 @@ func (r *runner) probeTransferLimit(ctx context.Context) error {
 		r.event(PhaseFlash, "warn", "", warning)
 		return nil
 	}
+	last := TransferLimitAttempt{}
+	if len(attempts) > 0 {
+		last = attempts[len(attempts)-1]
+	}
+	if last.OK && last.Detail != "" {
+		// Accepted on CSW only (the read-back landed outside the loader's
+		// READ_LBA window), or a mismatch that a confirmation re-check fixed:
+		// say which, so the log never claims a verification that did not
+		// happen.
+		warning := fmt.Sprintf("WRITE_LBA 上限探测通过：%d 扇区（LBA 0x%x）——%s", selected, lba, last.Detail)
+		r.rep.Warnings = append(r.rep.Warnings, warning)
+		r.notes = append(r.notes, warning)
+		r.event(PhaseFlash, "warn", "", warning)
+		return nil
+	}
 	msg := fmt.Sprintf("WRITE_LBA 上限探测通过：%d 扇区（LBA 0x%x），后续写入按此上限分块", selected, lba)
 	r.notes = append(r.notes, msg)
 	r.event(PhaseFlash, "info", "", msg)
@@ -851,20 +870,41 @@ func (r *runner) probeTransferLimit(ctx context.Context) error {
 // probeTransferLBA picks the scratch LBA for the probe: an explicit
 // Options.ProbeLBA wins; otherwise the first non-skipped item that can hold the
 // largest probe candidate is safe because that item is rewritten after probing.
+//
+// An item inside the loader's READ_LBA window (ReadLimitSectors, 32 MiB) is
+// preferred so the probe can actually verify what it wrote. When no such item
+// exists (a plan whose first large item sits above the window, which is the
+// common layout for a big STATE partition) the first item that can hold the
+// candidate is used anyway: writes there work, and READ_LBA beyond the window
+// returns the erase fill, which the probe reports as "accepted on CSW only"
+// instead of treating it as corruption (SIL-1383).
 func (r *runner) probeTransferLBA() (uint32, bool) {
 	if r.opts.ProbeLBA != 0 {
 		return r.opts.ProbeLBA, true
 	}
+	limit := r.opts.ReadLimitSectors
+	if limit == 0 {
+		limit = DefaultReadLimitSectors
+	}
 	need := int64(probeMaxTransferSectors) * SectorSize
+	var fallback uint32
+	fallbackSet := false
 	for _, it := range r.plan.Items {
 		if r.skipped[it.Name] {
 			continue
 		}
-		if it.PaddedSize >= need {
+		if it.PaddedSize < need {
+			continue
+		}
+		if !fallbackSet {
+			fallback = it.TargetLBA
+			fallbackSet = true
+		}
+		if uint64(it.TargetLBA)+uint64(probeMaxTransferSectors) <= limit {
 			return it.TargetLBA, true
 		}
 	}
-	return 0, false
+	return fallback, fallbackSet
 }
 
 // --- gpt / wl / erase / rd --------------------------------------------------
@@ -1374,15 +1414,34 @@ func (r *runner) writeBuffer(ctx context.Context, phase, item string, lba uint32
 
 func (r *runner) writeFailure(phase, item string, err error) error {
 	code := CodeOf(err)
-	rerr := r.fail(phase, item, code, err.Error(), writeHint(code), err)
+	hint := writeHint(code)
 	var werr *Error
-	if errors.As(err, &werr) {
+	if errors.As(err, &werr) && isUSBTransferErrorText(werr.Detail) {
+		// The browser bridge reports a failed transferIn/transferOut as the
+		// data stage of the merged write exchange, so the generic "bulk OUT"
+		// wording would point at the wrong half of the exchange.
+		hint = "USB 传输中断（transferIn/transferOut 报 transfer error 或设备已断开）：设备可能已掉线或复位。先检查线材、供电和是否经过 hub；之前完成的 item 不会重写。"
+	}
+	rerr := r.fail(phase, item, code, err.Error(), hint, err)
+	if werr != nil {
 		rerr.Op = int(werr.Op)
 		rerr.LBA = werr.LBA
 		rerr.Sectors = werr.Sectors
 		rerr.Attempt = werr.Attempt
 	}
 	return rerr
+}
+
+// isUSBTransferErrorText reports whether a stage error came from the browser's
+// WebUSB transfer (as opposed to a CSW "no" or a protocol mismatch).
+func isUSBTransferErrorText(detail string) bool {
+	msg := strings.ToLower(detail)
+	for _, marker := range []string{"transfer error", "babble", "device was disconnected", "device disconnected", "no device found"} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *runner) fail(phase, item string, code rockusb.ErrorCode, detail, hint string, err error) *RunError {
@@ -1399,7 +1458,7 @@ func (r *runner) fail(phase, item string, code rockusb.ErrorCode, detail, hint s
 		next = r.nextItem(item)
 	}
 	if next != "" && hint != "" {
-		hint += " " + fmt.Sprintf("重新连接并重新授权后，用 --resume-from %s 续跑；已完成的 item 不会重写，失败的那个会从头重写。", next)
+		hint += " " + fmt.Sprintf("重新连接并重新授权后，用 --resume-from %s 续跑（页面再点「开始刷写」会自动从该项续刷）；已完成的 item 不会重写，失败的那个会从头重写。", next)
 	}
 	if code == ErrCancelled {
 		hint = cancelHint() + "（已完成 " + fmt.Sprintf("%d", len(r.completed)) + " 个 item）"

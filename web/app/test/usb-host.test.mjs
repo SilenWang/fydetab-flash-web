@@ -46,6 +46,8 @@ function fakeDevice({ vendorId = ROCKCHIP_VENDOR_ID, productId = 0x350b, submino
       },
     ],
     async open() {
+      device.calls.push(['open']);
+      if (device.openError) throw new Error(device.openError);
       device.opened = true;
       device.configuration = device.configurations[0];
     },
@@ -54,12 +56,14 @@ function fakeDevice({ vendorId = ROCKCHIP_VENDOR_ID, productId = 0x350b, submino
       device.configuration = device.configurations.find((c) => c.configurationValue === value) ?? null;
     },
     async claimInterface(number) {
+      if (device.claimError) throw new Error(device.claimError);
       device.claimed.push(number);
     },
     async releaseInterface(number) {
       device.released.push(number);
     },
     async close() {
+      device.calls.push(['close']);
       device.opened = false;
     },
     async transferOut(endpoint, data) {
@@ -80,6 +84,10 @@ function fakeDevice({ vendorId = ROCKCHIP_VENDOR_ID, productId = 0x350b, submino
     },
     async selectAlternateInterface(number, setting) {
       device.calls.push(['selectAlternateInterface', number, setting]);
+    },
+    async clearHalt(direction, endpoint) {
+      device.calls.push(['clearHalt', direction, endpoint]);
+      if (device.clearHaltError) throw new Error('clearHalt refused');
     },
     async reset() {
       device.calls.push(['reset']);
@@ -216,6 +224,88 @@ test('opening an unknown handle explains the re-authorization step', async () =>
   const host = createWebUSBHost(fakeUsb([fakeDevice()]));
   await host.list();
   await assert.rejects(host.open(1, 'stale-handle'), /连接设备/);
+});
+
+test('opening a DevNo releases a stale session before claiming the new device', async () => {
+  // A cancelled run can end while the old instance still owns the DevNo slot.
+  // Reusing the slot must release that session first, or the next device is
+  // opened on top of a claimed interface.
+  const oldDevice = fakeDevice({ serialNumber: 'OLD' });
+  const newDevice = fakeDevice({ serialNumber: 'NEW' });
+  let devices = [oldDevice];
+  const usb = {
+    async getDevices() {
+      return devices;
+    },
+  };
+  const host = createWebUSBHost(usb);
+  const [oldRaw] = await host.list();
+  await host.open(1, oldRaw.handle);
+  assert.deepEqual(oldDevice.claimed, [0]);
+
+  devices = [newDevice];
+  const [newRaw] = await host.list();
+  await host.open(1, newRaw.handle); // same DevNo, no explicit close in between
+  assert.deepEqual(oldDevice.released, [0], 'the stale session must be released');
+  assert.equal(oldDevice.opened, false, 'the stale device must be closed');
+  assert.deepEqual(newDevice.claimed, [0]);
+
+  await host.bulkOut(1, newRaw.bulkOut, new Uint8Array(31));
+  assert.ok(newDevice.calls.some((c) => c[0] === 'transferOut'), 'transfers must go to the new device');
+  assert.ok(!oldDevice.calls.some((c) => c[0] === 'transferOut'), 'the old device must not be used again');
+});
+
+test('a device left open by an earlier failed close is closed before reopening', async () => {
+  const device = fakeDevice();
+  const host = createWebUSBHost(fakeUsb([device]));
+  const [raw] = await host.list();
+  device.opened = true; // as if a previous close() never completed
+  await host.open(1, raw.handle);
+  const names = device.calls.map((c) => c[0]);
+  const closeAt = names.indexOf('close');
+  const openAt = names.indexOf('open');
+  assert.ok(closeAt >= 0, 'the already-open device must be closed first');
+  assert.ok(openAt > closeAt, `expected close before open, got ${names.join(',')}`);
+  assert.equal(device.opened, true);
+});
+
+test('open clears both bulk endpoints and tolerates a refusing device', async () => {
+  const device = fakeDevice();
+  const host = createWebUSBHost(fakeUsb([device]));
+  const [raw] = await host.list();
+  await host.open(1, raw.handle);
+  const halts = device.calls
+    .filter((c) => c[0] === 'clearHalt')
+    .map((c) => `${c[1]}:${c[2]}`)
+    .sort();
+  assert.deepEqual(halts, ['in:1', 'out:2'], 'both bulk endpoints are cleared after claiming');
+
+  // A device whose CLEAR_FEATURE request fails must still open: the transfer
+  // path reports a real failure with its own message.
+  const refusing = fakeDevice();
+  refusing.clearHaltError = true;
+  const host2 = createWebUSBHost(fakeUsb([refusing]));
+  const [raw2] = await host2.list();
+  await host2.open(1, raw2.handle);
+  assert.equal(refusing.opened, true);
+
+  // Older browsers have no clearHalt at all.
+  const bare = fakeDevice();
+  delete bare.clearHalt;
+  const host3 = createWebUSBHost(fakeUsb([bare]));
+  const [raw3] = await host3.list();
+  await host3.open(1, raw3.handle);
+  assert.equal(bare.opened, true);
+});
+
+test('a failed claim releases the device it half-opened', async () => {
+  const device = fakeDevice();
+  device.claimError = 'claimInterface failed';
+  const host = createWebUSBHost(fakeUsb([device]));
+  const [raw] = await host.list();
+  await assert.rejects(host.open(1, raw.handle), /claimInterface failed/);
+  assert.equal(device.opened, false, 'a failed open must not leave the device open');
+  assert.ok(device.calls.some((c) => c[0] === 'close'));
 });
 
 test('transfers on a DevNo without an open session fail loudly', async () => {

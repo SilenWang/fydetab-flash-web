@@ -3,8 +3,13 @@ package uf
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/SilenWang/fydetab-flash-web/internal/rockusb"
@@ -478,10 +483,10 @@ func TestProbeTransferLimitCSWRejectFallsBackTo128(t *testing.T) {
 	}
 }
 
-func TestProbeTransferLimitReadbackMismatchFallsBackTo128(t *testing.T) {
+func TestProbeTransferLimitPersistentMismatchTriesSmallerThenFallsBack(t *testing.T) {
 	const probeLBA = uint32(0x100)
 	sim := newSimulator(SimConfig{FlashSectors: 0x4000}, rockusb.ModeLoader, nil)
-	tr := &corruptReads{inner: sim, lba: probeLBA}
+	tr := &alwaysCorruptReads{inner: sim, lba: probeLBA}
 	w := newWriter(tr, sim.link, testOptions(), &tracer{})
 
 	selected, attempts, err := w.probeTransferLimit(context.Background(), probeLBA, nil)
@@ -491,8 +496,21 @@ func TestProbeTransferLimitReadbackMismatchFallsBackTo128(t *testing.T) {
 	if selected != MaxTransferSectors || w.limitSectors() != MaxTransferSectors {
 		t.Fatalf("selected=%d writer limit=%d, want fallback %d", selected, w.limitSectors(), MaxTransferSectors)
 	}
-	if len(attempts) != 1 || attempts[0].Sectors != probeMaxTransferSectors || attempts[0].OK || attempts[0].Detail != "read-back mismatch" {
-		t.Fatalf("attempts = %+v, want a single 1024-sector mismatch", attempts)
+	// A persistent mismatch no longer gives up after 1024: 512 and 256 are
+	// tried too, each after a confirm re-read and a rewrite+read.
+	if len(attempts) != 3 {
+		t.Fatalf("attempts = %+v, want 1024/512/256 all rejected", attempts)
+	}
+	wantSectors := []int{1024, 512, 256}
+	for i, att := range attempts {
+		if att.Sectors != wantSectors[i] || att.OK {
+			t.Fatalf("attempt %d = %+v, want rejected %d", i, att, wantSectors[i])
+		}
+		for _, marker := range []string{"首个不一致偏移", "sha256 want=", "got=", "复读"} {
+			if !strings.Contains(att.Detail, marker) {
+				t.Errorf("attempt %d detail missing %q: %q", i, marker, att.Detail)
+			}
+		}
 	}
 
 	const followLBA = uint32(0x1000)
@@ -509,6 +527,345 @@ func TestProbeTransferLimitReadbackMismatchFallsBackTo128(t *testing.T) {
 		t.Fatalf("follow-up writes = %+v, want two %d-sector chunks", follow, MaxTransferSectors)
 	}
 }
+
+func TestProbeTransferLimitMismatchFixedByReread(t *testing.T) {
+	const probeLBA = uint32(0x100)
+	sim := newSimulator(SimConfig{FlashSectors: 0x4000}, rockusb.ModeLoader, nil)
+	// One stale read only: the re-read returns the pattern.
+	tr := &flakyCorruptReads{inner: sim, lba: probeLBA, left: 1}
+	w := newWriter(tr, sim.link, testOptions(), &tracer{})
+
+	selected, attempts, err := w.probeTransferLimit(context.Background(), probeLBA, nil)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if selected != probeMaxTransferSectors || w.limitSectors() != probeMaxTransferSectors {
+		t.Fatalf("selected=%d limit=%d, want 1024", selected, w.limitSectors())
+	}
+	if len(attempts) != 1 || !attempts[0].OK {
+		t.Fatalf("attempts = %+v, want one accepted 1024", attempts)
+	}
+	if !strings.Contains(attempts[0].Detail, "复读一致") || !strings.Contains(attempts[0].Detail, "首个不一致偏移") {
+		t.Fatalf("detail should record the first mismatch and the confirming re-read: %q", attempts[0].Detail)
+	}
+}
+
+func TestProbeTransferLimitMismatchFixedByRewrite(t *testing.T) {
+	const probeLBA = uint32(0x100)
+	sim := newSimulator(SimConfig{FlashSectors: 0x4000}, rockusb.ModeLoader, nil)
+	// First read and the confirm re-read are both stale; rewriting the pattern
+	// and reading once more matches.
+	tr := &flakyCorruptReads{inner: sim, lba: probeLBA, left: 2}
+	w := newWriter(tr, sim.link, testOptions(), &tracer{})
+
+	selected, attempts, err := w.probeTransferLimit(context.Background(), probeLBA, nil)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if selected != probeMaxTransferSectors {
+		t.Fatalf("selected=%d, want 1024 (attempts %+v)", selected, attempts)
+	}
+	if len(attempts) != 1 || !attempts[0].OK || !strings.Contains(attempts[0].Detail, "重写后读回一致") {
+		t.Fatalf("attempts = %+v, want one accepted 1024 after a confirming rewrite", attempts)
+	}
+}
+
+func TestProbeTransferLimitOutsideReadWindowAcceptsOnCSW(t *testing.T) {
+	// The real incident: the probe LBA sits above the loader's 32 MiB
+	// READ_LBA window, where the device returns the erase fill even though the
+	// write landed (SIL-515). That must adopt the size on CSW with a warning,
+	// not fail the probe as a data mismatch.
+	const probeLBA = uint32(0x1000)
+	sim := newSimulator(SimConfig{FlashSectors: 0x4000}, rockusb.ModeLoader, nil)
+	tr := &eraseFillBeyond{inner: sim, limit: 0x800}
+	opts := testOptions()
+	opts.ReadLimitSectors = 0x800
+	w := newWriter(tr, sim.link, opts, &tracer{})
+
+	selected, attempts, err := w.probeTransferLimit(context.Background(), probeLBA, nil)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if selected != probeMaxTransferSectors || w.limitSectors() != probeMaxTransferSectors {
+		t.Fatalf("selected=%d limit=%d, want 1024 adopted on CSW only (attempts %+v)", selected, w.limitSectors(), attempts)
+	}
+	if len(attempts) != 1 || !attempts[0].OK {
+		t.Fatalf("attempts = %+v, want one accepted 1024", attempts)
+	}
+	for _, marker := range []string{"READ_LBA 窗口", "只按 CSW", "首个不一致偏移", "sha256"} {
+		if !strings.Contains(attempts[0].Detail, marker) {
+			t.Errorf("detail missing %q: %q", marker, attempts[0].Detail)
+		}
+	}
+}
+
+func TestRunProbeOutsideReadWindowWarnsUnverified(t *testing.T) {
+	// A plan whose only item big enough sits above the read window: the probe
+	// adopts 1024 on CSW, and the report carries a warning that no read-back
+	// verification happened (the log must not claim one).
+	payload := bytes.Repeat([]byte{0xA5}, 1024*SectorSize)
+	const lba = uint32(0x1000)
+	plan := &Plan{
+		Chip:        "RK3588",
+		Items:       []Item{{Name: "payload", FileOffset: 0, Size: int64(len(payload)), PaddedSize: int64(len(payload)), TargetLBA: lba}},
+		DiskSectors: 0x4000,
+		DiskKnown:   true,
+	}
+	sim := newSimulator(SimConfig{Chip: "3588", FlashSectors: 0x4000}, rockusb.ModeLoader, nil)
+	tr := &eraseFillBeyond{inner: sim, limit: 0x800}
+	inner := wrappedSimConnector{sim: sim}
+	conn := &transportOverrideConnector{inner: inner, wrap: func(t rockusb.Transport) rockusb.Transport {
+		tr.inner = t
+		return tr
+	}}
+	opts := testOptions()
+	opts.ProbeTransferLimit = true
+	opts.ProbeLBA = lba
+	opts.ReadLimitSectors = 0x800
+	var events []Event
+	opts.Event = func(ev Event) { events = append(events, ev) }
+
+	rep, err := Run(context.Background(), plan, &memSource{data: payload}, conn, opts)
+	if err != nil {
+		t.Fatalf("run: %v (report %+v)", err, rep)
+	}
+	if rep.TransferLimit == nil || rep.TransferLimit.SelectedSectors != probeMaxTransferSectors || rep.TransferLimit.Fallback {
+		t.Fatalf("transferLimit = %+v, want 1024 on CSW only", rep.TransferLimit)
+	}
+	foundWarning := false
+	for _, w := range rep.Warnings {
+		if strings.Contains(w, "只按 CSW") && strings.Contains(w, "READ_LBA 窗口") {
+			foundWarning = true
+		}
+	}
+	if !foundWarning {
+		t.Fatalf("warnings = %v, want the unverified-probe warning", rep.Warnings)
+	}
+	warnEvents := 0
+	for _, ev := range events {
+		if ev.Level == "warn" && strings.Contains(ev.Message, "只按 CSW") {
+			warnEvents++
+		}
+	}
+	if warnEvents == 0 {
+		t.Fatalf("no warn event about the unverified probe: %+v", events)
+	}
+}
+
+func TestDescribeMismatchNamesOffsetAndHashes(t *testing.T) {
+	want := probePattern(1) // 512 bytes
+	got := append([]byte(nil), want...)
+	got[300] ^= 0xFF
+	d := describeMismatch(want, got)
+	if !strings.Contains(d, "首个不一致偏移 0x12c") {
+		t.Errorf("detail should name the first differing offset: %q", d)
+	}
+	wantSum := sha256.Sum256(want)
+	gotSum := sha256.Sum256(got)
+	if !strings.Contains(d, hex.EncodeToString(wantSum[:])) || !strings.Contains(d, hex.EncodeToString(gotSum[:])) {
+		t.Errorf("detail should carry both sha256 sums: %q", d)
+	}
+	if !strings.Contains(d, fmt.Sprintf("want %d B 字节 0x%02x", len(want), want[300])) ||
+		!strings.Contains(d, fmt.Sprintf("got %d B 字节 0x%02x", len(got), got[300])) {
+		t.Errorf("detail should name the differing bytes (0x%02x vs 0x%02x): %q", want[300], got[300], d)
+	}
+	if got := describeMismatch(want, want); got != "内容一致" {
+		t.Errorf("equal slices => %q, want 内容一致", got)
+	}
+	short := describeMismatch(want, want[:64])
+	if !strings.Contains(short, "首个不一致偏移 0x40") || !strings.Contains(short, "got 64 B") {
+		t.Errorf("a short read should report the length difference at 0x40: %q", short)
+	}
+}
+
+func TestWriteRetriesTransientTransferErrorOnce(t *testing.T) {
+	lba := uint32(0x40)
+	sim := newSimulator(SimConfig{FlashSectors: 0x1000}, rockusb.ModeLoader, nil)
+	tr := &flakyWriteTransfer{
+		inner: sim,
+		err:   errors.New("Failed to execute 'transferIn' on 'USBDevice': A transfer error has occurred."),
+		left:  1,
+	}
+	opts := testOptions()
+	opts.Retries = 1
+	var attempts []int
+	opts.Trace = func(tr rockusb.Transfer) {
+		if tr.Stage == "data" {
+			attempts = append(attempts, tr.Attempt)
+		}
+	}
+	w := newWriter(tr, sim.link, opts, &tracer{fn: opts.Trace})
+	if err := w.WriteLBAs(context.Background(), lba, bytes.Repeat([]byte{0x11}, SectorSize)); err != nil {
+		t.Fatalf("WriteLBAs after a transient transfer error: %v", err)
+	}
+	if !reflect.DeepEqual(attempts, []int{1, 2}) {
+		t.Fatalf("data transfer attempts = %v, want [1 2]", attempts)
+	}
+}
+
+func TestWriteDoesNotRetryStall(t *testing.T) {
+	lba := uint32(0x40)
+	sim := newSimulator(SimConfig{FlashSectors: 0x1000}, rockusb.ModeLoader, nil)
+	tr := &flakyWriteTransfer{inner: sim, err: errors.New("bulk OUT endpoint 2: stall"), left: 1}
+	opts := testOptions()
+	opts.Retries = 3
+	attempts := 0
+	opts.Trace = func(t rockusb.Transfer) {
+		if t.Stage == "data" {
+			attempts++
+		}
+	}
+	w := newWriter(tr, sim.link, opts, &tracer{fn: opts.Trace})
+	if err := w.WriteLBAs(context.Background(), lba, bytes.Repeat([]byte{0x22}, SectorSize)); err == nil {
+		t.Fatal("a stalled exchange must not be retried into success")
+	}
+	if attempts != 1 {
+		t.Fatalf("data attempts = %d, want 1: a STALL is a definite answer", attempts)
+	}
+}
+
+// --- transports used by the probe / retry tests -----------------------------
+
+// alwaysCorruptReads flips the first byte of every data read of lba.
+type alwaysCorruptReads struct {
+	inner rockusb.Transport
+	lba   uint32
+	armed bool
+}
+
+func (c *alwaysCorruptReads) ControlOut(requestType, request, value, index uint16, data []byte) (int, error) {
+	return c.inner.ControlOut(requestType, request, value, index, data)
+}
+
+func (c *alwaysCorruptReads) BulkOut(endpoint uint8, data []byte) (int, error) {
+	if len(data) == rockusb.CBWLength && binary.LittleEndian.Uint32(data[0:4]) == rockusb.CBWSignature {
+		c.armed = Op(data[15]) == OpReadLBA && binary.BigEndian.Uint32(data[17:21]) == c.lba
+	}
+	return c.inner.BulkOut(endpoint, data)
+}
+
+func (c *alwaysCorruptReads) BulkIn(endpoint uint8, length int) ([]byte, error) {
+	b, err := c.inner.BulkIn(endpoint, length)
+	if err == nil && c.armed && length != rockusb.CSWLength && len(b) > 0 {
+		b[0] ^= 0xFF
+		c.armed = false
+	}
+	return b, err
+}
+
+func (c *alwaysCorruptReads) Reset() error { return c.inner.Reset() }
+
+// flakyCorruptReads corrupts the next `left` data reads of lba.
+type flakyCorruptReads struct {
+	inner rockusb.Transport
+	lba   uint32
+	left  int
+	armed bool
+}
+
+func (c *flakyCorruptReads) ControlOut(requestType, request, value, index uint16, data []byte) (int, error) {
+	return c.inner.ControlOut(requestType, request, value, index, data)
+}
+
+func (c *flakyCorruptReads) BulkOut(endpoint uint8, data []byte) (int, error) {
+	if len(data) == rockusb.CBWLength && binary.LittleEndian.Uint32(data[0:4]) == rockusb.CBWSignature {
+		c.armed = Op(data[15]) == OpReadLBA && binary.BigEndian.Uint32(data[17:21]) == c.lba
+	}
+	return c.inner.BulkOut(endpoint, data)
+}
+
+func (c *flakyCorruptReads) BulkIn(endpoint uint8, length int) ([]byte, error) {
+	b, err := c.inner.BulkIn(endpoint, length)
+	if err == nil && c.armed && c.left > 0 && length != rockusb.CSWLength && len(b) > 0 {
+		b = append([]byte(nil), b...)
+		b[0] ^= 0xFF
+		c.left--
+		c.armed = false
+	}
+	return b, err
+}
+
+func (c *flakyCorruptReads) Reset() error { return c.inner.Reset() }
+
+// eraseFillBeyond answers READ_LBA at or above limit with the erase fill
+// (0xCC), which is what the Fydetab Duo loader does outside its 32 MiB
+// READ_LBA window (SIL-515).
+type eraseFillBeyond struct {
+	inner  rockusb.Transport
+	limit  uint32
+	armed  bool
+	length int
+}
+
+func (e *eraseFillBeyond) ControlOut(requestType, request, value, index uint16, data []byte) (int, error) {
+	return e.inner.ControlOut(requestType, request, value, index, data)
+}
+
+func (e *eraseFillBeyond) BulkOut(endpoint uint8, data []byte) (int, error) {
+	if len(data) == rockusb.CBWLength && binary.LittleEndian.Uint32(data[0:4]) == rockusb.CBWSignature {
+		e.armed = Op(data[15]) == OpReadLBA && binary.BigEndian.Uint32(data[17:21]) >= e.limit
+	}
+	return e.inner.BulkOut(endpoint, data)
+}
+
+func (e *eraseFillBeyond) BulkIn(endpoint uint8, length int) ([]byte, error) {
+	b, err := e.inner.BulkIn(endpoint, length)
+	if err == nil && e.armed && length != rockusb.CSWLength && len(b) > 0 {
+		for i := range b {
+			b[i] = 0xCC
+		}
+		e.armed = false
+	}
+	return b, err
+}
+
+func (e *eraseFillBeyond) Reset() error { return e.inner.Reset() }
+
+// flakyWriteTransfer fails the first `left` WRITE_LBA data-stage transfers
+// with err, then lets the exchange through.
+type flakyWriteTransfer struct {
+	inner rockusb.Transport
+	err   error
+	left  int
+	armed bool
+}
+
+func (f *flakyWriteTransfer) ControlOut(requestType, request, value, index uint16, data []byte) (int, error) {
+	return f.inner.ControlOut(requestType, request, value, index, data)
+}
+
+func (f *flakyWriteTransfer) BulkOut(endpoint uint8, data []byte) (int, error) {
+	if len(data) == rockusb.CBWLength && binary.LittleEndian.Uint32(data[0:4]) == rockusb.CBWSignature {
+		f.armed = Op(data[15]) == OpWriteLBA
+	} else if f.armed && f.left > 0 {
+		f.left--
+		f.armed = false
+		return 0, f.err
+	}
+	return f.inner.BulkOut(endpoint, data)
+}
+
+func (f *flakyWriteTransfer) BulkIn(endpoint uint8, length int) ([]byte, error) {
+	return f.inner.BulkIn(endpoint, length)
+}
+
+func (f *flakyWriteTransfer) Reset() error { return f.inner.Reset() }
+
+// transportOverrideConnector wraps the transport an inner connector opens.
+type transportOverrideConnector struct {
+	inner Connector
+	wrap  func(rockusb.Transport) rockusb.Transport
+}
+
+func (c *transportOverrideConnector) Open(ctx context.Context) (rockusb.Transport, rockusb.Link, error) {
+	tr, link, err := c.inner.Open(ctx)
+	if err != nil {
+		return nil, rockusb.Link{}, err
+	}
+	return c.wrap(tr), link, nil
+}
+
+func (c *transportOverrideConnector) Close() error { return c.inner.Close() }
 
 func TestProbeTransferLimitCancellationResetsLimit(t *testing.T) {
 	const probeLBA = uint32(0x100)

@@ -152,6 +152,57 @@ func TestRunMaskromBootsThenReenumerates(t *testing.T) {
 	}
 }
 
+// closeCountingConnector counts conn.Close calls so a test can tell whether a
+// run that ended without a device wrapper still closed the connector.
+type closeCountingConnector struct {
+	inner  Connector
+	closes int
+}
+
+func (c *closeCountingConnector) Open(ctx context.Context) (rockusb.Transport, rockusb.Link, error) {
+	return c.inner.Open(ctx)
+}
+
+func (c *closeCountingConnector) Close() error {
+	c.closes++
+	return c.inner.Close()
+}
+
+func TestRunCancelDuringReenumerationStillClosesConnector(t *testing.T) {
+	layout := newTestLayout(t)
+	plan := layout.plan(t)
+	cfg := testSimConfig(plan)
+	cfg.Mode = rockusb.ModeMaskrom
+	conn := &closeCountingConnector{inner: NewSimConnector(cfg)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var sawWait bool
+	opts := testOptions()
+	opts.Event = func(ev Event) {
+		if ev.Tag == EventTagReenumWait {
+			sawWait = true
+			cancel() // the user pressed cancel while the board re-enumerates
+		}
+	}
+	rep, err := Run(ctx, plan, &memSource{data: layout.source}, conn, opts)
+	if !sawWait {
+		t.Fatal("no reenum-wait event was emitted")
+	}
+	if err == nil {
+		t.Fatal("a cancelled run must return an error")
+	}
+	if rep.Error == nil || rep.Error.Code != ErrCancelled || !rep.Cancelled {
+		t.Fatalf("report error = %+v, want ERR_CANCELLED", rep.Error)
+	}
+	// The Download Boot close closed the maskrom session; the cancelled wait
+	// has r.dev == nil, yet the connector must still be closed at the end so
+	// no host session can outlive the run.
+	if conn.closes < 2 {
+		t.Fatalf("connector closes = %d, want at least 2 (db close + final close)", conn.closes)
+	}
+}
+
 func TestPageReenumTimeoutGivesTimeToReauthorize(t *testing.T) {
 	// The browser page has to show the re-authorize prompt and wait for a
 	// click, so its default must be comfortably longer than the CLI's.

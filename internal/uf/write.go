@@ -3,10 +3,13 @@ package uf
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/SilenWang/fydetab-flash-web/internal/rockusb"
@@ -256,6 +259,25 @@ func isTimeout(err error) bool {
 	return errors.As(err, &terr)
 }
 
+// isTransientTransferError reports whether err is a USB transfer error from
+// the browser bridge ("A transfer error has occurred", "babble") that can be a
+// one-off link glitch rather than a definitive device answer. STALL and CSW
+// failures are device answers and are deliberately not matched here.
+func isTransientTransferError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "transfer error") || strings.Contains(msg, "babble")
+}
+
+// isRetryableTransferError is the retry policy shared by read and write
+// exchanges: timeouts and transient USB transfer errors get the configured
+// extra attempts; everything else is returned to the caller immediately.
+func isRetryableTransferError(err error) bool {
+	return isTimeout(err) || isTransientTransferError(err)
+}
+
 func isCancelled(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
@@ -287,9 +309,13 @@ type writer struct {
 	timeout    time.Duration
 	retries    int
 	maxSectors int
-	tracer     *tracer
-	now        func() time.Time
-	tag        uint32
+	// readLimitSectors is the first LBA the loader cannot read back: at or
+	// above it READ_LBA returns the erase fill even though writes work
+	// (SIL-515). The probe uses it to tell a real mismatch from the window.
+	readLimitSectors uint64
+	tracer           *tracer
+	now              func() time.Time
+	tag              uint32
 }
 
 func newWriter(t rockusb.Transport, link rockusb.Link, opts Options, tr *tracer) *writer {
@@ -304,15 +330,20 @@ func newWriter(t rockusb.Transport, link rockusb.Link, opts Options, tr *tracer)
 	if maxSectors > MaxCBWTransferSectors {
 		maxSectors = MaxCBWTransferSectors
 	}
+	readLimit := opts.ReadLimitSectors
+	if readLimit == 0 {
+		readLimit = DefaultReadLimitSectors
+	}
 	return &writer{
-		transport:  t,
-		link:       link,
-		timeout:    opts.Timeout,
-		retries:    opts.Retries,
-		maxSectors: maxSectors,
-		tracer:     tr,
-		now:        now,
-		tag:        0x52534B00, // "RSK" + counter, same base as the read session
+		transport:        t,
+		link:             link,
+		timeout:          opts.Timeout,
+		retries:          opts.Retries,
+		maxSectors:       maxSectors,
+		readLimitSectors: readLimit,
+		tracer:           tr,
+		now:              now,
+		tag:              0x52534B00, // "RSK" + counter, same base as the read session
 	}
 }
 
@@ -414,16 +445,31 @@ func (w *writer) ReadLBAs(ctx context.Context, lba uint32, sectors int) ([]byte,
 
 // probeTransferCandidates is the descending probe order: one accepted size is
 // adopted immediately, and only a rejection makes the next smaller candidate
-// worth trying. A read-back mismatch is a data-integrity failure, not a size
-// rejection, so it stops the probe and restores the safe default.
+// worth trying. A read-back mismatch is confirmed first (re-read once, then
+// rewrite once and re-read once); if it persists, that size is rejected and the
+// next smaller candidate is still tried, so one flaky block cannot cost the
+// whole speed-up. Every attempt is reset to MaxTransferSectors unless one is
+// accepted, so a failed probe can never leak into later writes.
 var probeTransferCandidates = []int{probeMaxTransferSectors, 512, 256}
+
+// readable reports whether the loader can read the range back reliably: at or
+// beyond ReadLimitSectors its READ_LBA answers with the erase fill (0xCC) even
+// though writes there work (SIL-515).
+func (w *writer) readable(lba uint32, sectors int) bool {
+	return uint64(lba)+uint64(sectors) <= w.readLimitSectors
+}
 
 // probeTransferLimit tries each candidate on lba with a deterministic pattern,
 // requiring both a successful CSW and a byte-for-byte read-back. It returns the
 // adopted limit and every attempt it made. On rejection it keeps looking for a
 // smaller accepted size; when no candidate is accepted, on cancellation, or on
-// a read-back mismatch, the writer is reset to MaxTransferSectors (128) so a
-// failed probe can never leak into later writes.
+// a read-back mismatch that survives confirmation, the writer is reset to
+// MaxTransferSectors (128) so a failed probe can never leak into later writes.
+//
+// When lba lies outside the loader's READ_LBA window the read-back cannot
+// verify the pattern (the device returns the erase fill there, SIL-515): the
+// size is adopted on CSW success and the attempt detail says so, with the
+// read-back mismatch summary kept for the log.
 func (w *writer) probeTransferLimit(ctx context.Context, lba uint32, candidates []int) (int, []TransferLimitAttempt, error) {
 	if len(candidates) == 0 {
 		candidates = probeTransferCandidates
@@ -455,16 +501,116 @@ func (w *writer) probeTransferLimit(ctx context.Context, lba uint32, candidates 
 			}
 			continue
 		}
-		if !bytes.Equal(got, pattern) {
-			reset()
-			attempts = append(attempts, TransferLimitAttempt{Sectors: sectors, Detail: "read-back mismatch"})
-			return MaxTransferSectors, attempts, nil
+		if bytes.Equal(got, pattern) {
+			attempts = append(attempts, TransferLimitAttempt{Sectors: sectors, OK: true})
+			return sectors, attempts, nil
 		}
-		attempts = append(attempts, TransferLimitAttempt{Sectors: sectors, OK: true})
-		return sectors, attempts, nil
+		if !w.readable(lba, sectors) {
+			// Known hardware limit, not a data error: READ_LBA outside the
+			// window returns the erase fill even though the write landed. The
+			// CSW was ok, so adopt the size on CSW only and keep the summary
+			// for the log so the next run can tell this from a real mismatch.
+			attempts = append(attempts, TransferLimitAttempt{
+				Sectors: sectors, OK: true,
+				Detail: fmt.Sprintf("读回在 READ_LBA 窗口（前 %d MiB）之外，只按 CSW 成功采用，未做读回校验：%s",
+					w.readLimitSectors>>11, describeMismatch(pattern, got)),
+			})
+			return sectors, attempts, nil
+		}
+		confirmed, detail, cerr := w.confirmProbePattern(ctx, lba, sectors, pattern, got)
+		if cerr != nil {
+			reset()
+			attempts = append(attempts, TransferLimitAttempt{Sectors: sectors, Detail: detail})
+			return MaxTransferSectors, attempts, cerr
+		}
+		if confirmed {
+			attempts = append(attempts, TransferLimitAttempt{Sectors: sectors, OK: true, Detail: detail})
+			return sectors, attempts, nil
+		}
+		reset()
+		attempts = append(attempts, TransferLimitAttempt{Sectors: sectors, Detail: detail})
 	}
 	reset()
 	return MaxTransferSectors, attempts, nil
+}
+
+// confirmProbePattern re-checks a read-back mismatch before rejecting a probe
+// size: re-read once (a stale answer can come back before the device finishes
+// an internal flush), then rewrite the same pattern and read once more. It
+// returns whether a later read matched, a detail naming the first mismatch (and
+// which confirmation worked), and an error only when the run was cancelled.
+func (w *writer) confirmProbePattern(ctx context.Context, lba uint32, sectors int, pattern, first []byte) (bool, string, error) {
+	last := first
+	detail := "读回不一致：" + describeMismatch(pattern, first)
+	if got, err := w.ReadLBAs(ctx, lba, sectors); err != nil {
+		if isCancelled(err) || CodeOf(err) == ErrCancelled {
+			return false, "复读时被取消：" + err.Error(), err
+		}
+		detail = "复读失败：" + err.Error() + "；" + detail
+	} else if bytes.Equal(got, pattern) {
+		return true, "首次" + detail + "；复读一致", nil
+	} else {
+		last = got
+		detail = "复读仍不一致：" + describeMismatch(pattern, got)
+	}
+	if err := w.WriteLBAs(ctx, lba, pattern); err != nil {
+		if isCancelled(err) || CodeOf(err) == ErrCancelled {
+			return false, "重写时被取消：" + err.Error(), err
+		}
+		return false, "重写失败：" + err.Error() + "；" + detail, nil
+	}
+	got, err := w.ReadLBAs(ctx, lba, sectors)
+	if err != nil {
+		if isCancelled(err) || CodeOf(err) == ErrCancelled {
+			return false, "重写后读回被取消：" + err.Error(), err
+		}
+		return false, "重写后读回失败：" + err.Error() + "；" + describeMismatch(pattern, last), nil
+	}
+	if bytes.Equal(got, pattern) {
+		return true, "重写后读回一致；首次不一致：" + describeMismatch(pattern, first), nil
+	}
+	return false, "复读与重写后仍不一致：" + describeMismatch(pattern, got), nil
+}
+
+// firstMismatch returns the first byte offset where got differs from want, or
+// -1 when the two slices are equal.
+func firstMismatch(want, got []byte) int {
+	n := len(want)
+	if len(got) < n {
+		n = len(got)
+	}
+	for i := 0; i < n; i++ {
+		if want[i] != got[i] {
+			return i
+		}
+	}
+	if len(want) != len(got) {
+		return n
+	}
+	return -1
+}
+
+// describeMismatch renders what differed between the pattern written and the
+// bytes read back: the first differing offset (with the two bytes there) and
+// the sha256 of both sides. The offset separates a stale read at the start
+// from corruption further in, and the hashes make two runs comparable.
+func describeMismatch(want, got []byte) string {
+	off := firstMismatch(want, got)
+	if off < 0 {
+		return "内容一致"
+	}
+	wantByte, gotByte := "eof", "eof"
+	if off < len(want) {
+		wantByte = fmt.Sprintf("0x%02x", want[off])
+	}
+	if off < len(got) {
+		gotByte = fmt.Sprintf("0x%02x", got[off])
+	}
+	wsum := sha256.Sum256(want)
+	gsum := sha256.Sum256(got)
+	return fmt.Sprintf("首个不一致偏移 0x%x（want %d B 字节 %s，got %d B 字节 %s）；sha256 want=%s got=%s",
+		off, len(want), wantByte, len(got), gotByte,
+		hex.EncodeToString(wsum[:]), hex.EncodeToString(gsum[:]))
 }
 
 // probePattern is the deterministic payload the probe writes and reads back. It
@@ -477,7 +623,8 @@ func probePattern(sectors int) []byte {
 	return data
 }
 
-// readChunk runs one READ_LBA exchange, retrying only timeouts.
+// readChunk runs one READ_LBA exchange, retrying timeouts and transient USB
+// transfer errors.
 func (w *writer) readChunk(ctx context.Context, lba uint32, sectors uint16) ([]byte, error) {
 	attempts := w.retries + 1
 	if attempts < 1 {
@@ -490,7 +637,7 @@ func (w *writer) readChunk(ctx context.Context, lba uint32, sectors uint16) ([]b
 			return data, nil
 		}
 		lastErr = err
-		if !isTimeout(err) || attempt == attempts {
+		if !isRetryableTransferError(err) || attempt == attempts {
 			return nil, err
 		}
 	}
@@ -540,10 +687,13 @@ func (w *writer) Reset(ctx context.Context) error {
 	return w.command(ctx, OpDeviceReset, 0, 0, nil)
 }
 
-// command runs one exchange, retrying only timeouts. The retry repeats the
-// whole CBW/data/CSW sequence: a timed out transfer leaves the device with a
-// half-consumed command, so re-sending it is the only way back to a known
-// state. WRITE_LBA is idempotent for the same LBA and bytes.
+// command runs one exchange, retrying timeouts and transient USB transfer
+// errors ("A transfer error has occurred" from the browser bridge). The retry
+// repeats the whole CBW/data/CSW sequence: a timed out or interrupted transfer
+// leaves the device with a half-consumed command, so re-sending it is the only
+// way back to a known state. WRITE_LBA is idempotent for the same LBA and
+// bytes. A STALL or a failed CSW is the device answering "no" and is never
+// retried.
 func (w *writer) command(ctx context.Context, op Op, lba uint32, sectors uint16, payload []byte) error {
 	attempts := w.retries + 1
 	if attempts < 1 {
@@ -556,7 +706,7 @@ func (w *writer) command(ctx context.Context, op Op, lba uint32, sectors uint16,
 			return nil
 		}
 		lastErr = err
-		if !isTimeout(err) || attempt == attempts {
+		if !isRetryableTransferError(err) || attempt == attempts {
 			return err
 		}
 	}
