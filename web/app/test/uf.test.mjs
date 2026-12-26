@@ -127,6 +127,30 @@ test('the wasm core plans and executes a write with the image-embedded loader', 
     assert.match(res.error, /USB 桥接/);
   });
 
+  await t.test('a corrupt image loader fails as loader-invalid instead of panicking the worker', async () => {
+    const plan = JSON.parse(await api.ufPlan(demo.source, { eraseTail: 'none' }));
+    assert.equal(plan.ok, true, plan.error);
+    assert.ok(plan.loader && plan.loader.fileOffset >= 0 && plan.loader.length > 0, 'plan has no loader offset');
+
+    const corrupt = demo.bytes.slice();
+    corrupt.fill(0x41, plan.loader.fileOffset, plan.loader.fileOffset + plan.loader.length);
+    const badSource = bytesSource('corrupt-loader.img', corrupt);
+
+    // The plan still succeeds (the blob is present), but its loader is
+    // unparsable, so ufRun stops in checkLoaderPlan with out.Loader == nil.
+    const planned = JSON.parse(await api.ufPlan(badSource, { eraseTail: 'none' }));
+    assert.equal(planned.ok, true, planned.error);
+    assert.ok(planned.loader.parseError, 'the corrupted loader should be flagged unparsable');
+
+    const res = JSON.parse(await api.ufRun(badSource, { mock: true, eraseTail: 'none' }));
+    assert.equal(res.ok, false);
+    assert.equal(res.kind, 'run');
+    assert.ok(res.run, 'the run report must come back to the page even when the loader is invalid');
+    assert.equal(res.run.loader, undefined, 'an invalid loader has no loader identity in the report');
+    assert.equal(res.run.error?.category, 'loader-invalid');
+    assert.match(res.error, /loader 无法解析/);
+  });
+
   await t.test('a non-image fails as a plan error, not as a device error', async () => {
     const junk = new Uint8Array(4096).fill(0x41);
     const res = JSON.parse(await api.ufPlan(bytesSource('junk.bin', junk), {}));
