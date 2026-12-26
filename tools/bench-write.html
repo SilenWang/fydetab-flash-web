@@ -1,0 +1,229 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>fydetab-flash write benchmark</title>
+<!--
+  Drives the production worker.js/wasm core in a real Worker thread against a
+  writable fake rockusb device on the main thread. The Node runner
+  (tools/bench-write.mjs) serves this page and calls window.runBench(latencyMs).
+
+  The latency knob delays every main-thread host call (list/open/controlOut/
+  bulkOut/bulkIn/writeExchange/reset), exactly the "each host call costs a fixed
+  time" model SIL-1376 used for its 0 / 1 / 2 ms table.
+-->
+<script type="module">
+  import { createWebUSBHost } from '/web/app/usb-host.js';
+  import { createFakeRockusbDevice, createFakeUsb } from '/tools/fake-rockusb.mjs';
+
+  const worker = new Worker('/web/app/worker.js', { type: 'module' });
+  let host = null;
+  let calls = [];
+  let info = null;
+  let ready = false;
+
+  const delay = (ms) => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
+
+  function instrument(rawHost, latencyMs) {
+    const wrapped = {};
+    for (const name of ['list', 'open', 'close', 'controlOut', 'bulkOut', 'bulkIn', 'writeExchange', 'reset']) {
+      wrapped[name] = async (...args) => {
+        const t0 = performance.now();
+        await delay(latencyMs);
+        const result = await rawHost[name](...args);
+        calls.push({ method: name, args, t0, t1: performance.now() });
+        return result;
+      };
+    }
+    return wrapped;
+  }
+
+  function slowDevice(device, usbMs) {
+    if (!(usbMs > 0)) return device;
+    const wrapped = Object.create(device);
+    for (const name of ['transferOut', 'transferIn', 'controlOut']) {
+      wrapped[name] = async (...args) => {
+        await delay(usbMs);
+        return device[name](...args);
+      };
+    }
+    return wrapped;
+  }
+
+  function dispatchHost(msg) {
+    const fn = host[msg.method];
+    const reply = { type: 'host-reply', id: msg.id };
+    const transfer = [];
+    Promise.resolve()
+      .then(() => {
+        if (typeof fn !== 'function') throw new Error(`unknown host method ${msg.method}`);
+        return fn(...msg.args);
+      })
+      .then(
+        (value) => {
+          if (value && value.data instanceof ArrayBuffer) transfer.push(value.data);
+          if (value && value.csw instanceof ArrayBuffer) transfer.push(value.csw);
+          reply.ok = true;
+          reply.value = value;
+        },
+        (err) => {
+          reply.ok = false;
+          reply.error = err?.message ?? String(err);
+        },
+      )
+      .then(() => worker.postMessage(reply, transfer));
+  }
+
+  worker.onmessage = (event) => {
+    const msg = event.data;
+    switch (msg.type) {
+      case 'ready':
+        ready = true;
+        window.benchReady = true;
+        break;
+      case 'host':
+        dispatchHost(msg);
+        break;
+      case 'error':
+        window.__benchError = msg.error;
+        break;
+      default:
+        break;
+    }
+  };
+
+  function cbwInfo(args) {
+    const view = ArrayBuffer.isView(args[0]) ? args[0] : null;
+    if (!view || view.byteLength !== 31) return null;
+    const dv = new DataView(view.buffer, view.byteOffset, view.byteLength);
+    if (dv.getUint32(0, true) !== 0x43425355) return null;
+    return { op: view[15], lba: dv.getUint32(17, false), sectors: dv.getUint16(22, false) };
+  }
+
+  function callInfo(rec) {
+    const { method, args } = rec;
+    const infoRec = { method, t0: rec.t0, t1: rec.t1, durationMs: rec.t1 - rec.t0, transferBytes: 0 };
+    if (method === 'writeExchange') {
+      infoRec.cbw = cbwInfo([args[2]]);
+      infoRec.dataLen = args[4]?.byteLength ?? 0;
+    } else if (method === 'bulkOut') {
+      infoRec.cbw = cbwInfo([args[2]]);
+      infoRec.dataLen = args[2]?.byteLength ?? 0;
+    } else if (method === 'bulkIn') {
+      infoRec.length = args[2];
+    }
+    return infoRec;
+  }
+
+  // One WRITE_LBA block, independent of how many host calls implement it:
+  //   - after: one writeExchange(CBW, data) call;
+  //   - before: bulkOut(CBW) → bulkOut(data) → bulkIn(CSW) calls.
+  function writeBlocks(records, stateLba, stateSectors) {
+    const blocks = [];
+    let open = null;
+    for (const rec of records) {
+      const info = callInfo(rec);
+      if (info.cbw?.op === 0x15) {
+        open = { lba: info.cbw.lba, sectors: info.cbw.sectors, t0: info.t0, rpcCalls: 1, dataLen: info.dataLen };
+        if (info.method === 'writeExchange') {
+          open.t1 = info.t1;
+          open.rpcCalls = 1;
+          blocks.push(open);
+          open = null;
+        }
+        continue;
+      }
+      if (!open) continue;
+      if (info.method === 'bulkOut' && info.dataLen > 31) {
+        open.dataLen = info.dataLen;
+        open.rpcCalls += 1;
+        continue;
+      }
+      if (info.method === 'bulkIn' && info.length === 13) {
+        open.rpcCalls += 1;
+        open.t1 = info.t1;
+        blocks.push(open);
+        open = null;
+      }
+    }
+    return blocks.filter((b) => b.lba >= stateLba && b.lba < stateLba + stateSectors);
+  }
+
+  async function runOnce(latencyMs, usbMs, image) {
+    const device = slowDevice(createFakeRockusbDevice({ flashSectors: 0x1a000 }), usbMs);
+    host = instrument(createWebUSBHost(createFakeUsb([device])), latencyMs);
+    calls = [];
+    window.__benchError = null;
+
+    const file = new File([image], 'bench-update.img');
+    const id = Math.floor(Math.random() * 1e9);
+    worker.postMessage({
+      type: 'uf-run',
+      id,
+      file,
+      opts: { eraseTail: 'none', noReset: true, chunkSize: 1 << 20, mock: false },
+    });
+
+    const started = performance.now();
+    const outcome = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('uf-run timed out')), 600000);
+      const onMessage = (event) => {
+        const msg = event.data;
+        if (msg.type === 'uf-result' && msg.id === id) {
+          clearTimeout(timer);
+          worker.removeEventListener('message', onMessage);
+          resolve(msg.result);
+        }
+      };
+      worker.addEventListener('message', onMessage);
+    });
+    const wallMs = performance.now() - started;
+    if (window.__benchError) throw new Error(window.__benchError);
+    if (!outcome.ok) throw new Error(JSON.stringify(outcome.error ?? outcome));
+
+    const stateLba = info.state.lba;
+    const stateSectors = info.state.bytes / 512;
+    const records = calls.map((rec) => rec);
+    const blocks = writeBlocks(records, stateLba, stateSectors);
+    const full = blocks.filter((b) => b.dataLen === 65536);
+    const hostCallMs = full.reduce((sum, b) => sum + (b.t1 - b.t0), 0) / full.length;
+    const stateBlocks = info.state.bytes / 65536;
+    const first = blocks[0];
+    const last = blocks.at(-1);
+    const stateWallMs = last.t1 - first.t0;
+    const stateBytes = info.state.bytes;
+    // Steady-state per-block time is the whole worker-visible interval divided
+    // by blocks, exactly the table SIL-1376 reported (ms per 64 KiB block, with
+    // speed = block bytes / block time).
+    const avgBlockMs = stateWallMs / stateBlocks;
+    const rpcPerBlock = blocks.reduce((sum, b) => sum + b.rpcCalls, 0) / blocks.length;
+    return {
+      latencyMs,
+      usbMs,
+      ok: outcome.ok,
+      blocks: blocks.length,
+      stateBlocks,
+      avgBlockMs,
+      avgHostCallMs: hostCallMs,
+      rpcPerBlock,
+      speedMBps: 65536 / avgBlockMs / 1000,
+      speedMiBps: 65536 / avgBlockMs / 1024,
+      stateWallMs,
+      stateSpeedMBps: stateBytes / stateWallMs / 1000,
+      stateSpeedMiBps: stateBytes / stateWallMs / 1024,
+      wallMs,
+      writeBlocks: device.stats.writeBlocks,
+      writeBytes: device.stats.writeBytes,
+      readbackOk: outcome.run?.items?.every((it) => it.status === 'ok') ?? false,
+      items: outcome.run?.items?.map((it) => `${it.name}:${it.status}`) ?? [],
+    };
+  }
+
+  window.runBench = async (latencyMs = 0, usbMs = 0, repeats = 2) => {
+    if (!ready) throw new Error('worker is not ready');
+    const bytes = new Uint8Array(await (await fetch('/bench-image')).arrayBuffer());
+    const meta = await (await fetch('/bench-meta')).json();
+    info = { bytes: bytes.byteLength, state: { lba: meta.stateLba, bytes: meta.stateBytes } };
+    const runs = [];
+    for (let i = 0; i < repeats; i += 1) runs.push(await runOnce(latencyMs, usbMs, bytes));
+    return runs.at(-1);
+  };
+</script>
