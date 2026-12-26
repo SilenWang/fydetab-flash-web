@@ -163,11 +163,28 @@ export function createWebUSBHost(usb = globalThis.navigator?.usb, { t = translat
     return { data: view.slice().buffer };
   }
 
+  /**
+   * writeExchange runs one whole WRITE_LBA exchange — CBW bulk OUT, data bulk
+   * OUT, CSW bulk IN — as a single host call. It is the same three WebUSB
+   * transfers, in the same order and with the same bytes, as three bulkOut /
+   * bulkOut / bulkIn calls; only the Worker↔main RPC round trips are merged.
+   */
+  async function writeExchange(devNo, cbwEndpoint, cbw, dataEndpoint, data, cswLength) {
+    if (!Number.isInteger(cswLength) || cswLength <= 0) {
+      throw new Error(`writeExchange: invalid CSW length ${cswLength}`);
+    }
+    const { iface } = session(devNo);
+    const cbwResult = await bulkOut(devNo, cbwEndpoint, cbw);
+    const dataResult = await bulkOut(devNo, dataEndpoint, data);
+    const csw = await bulkIn(devNo, iface.bulkIn, cswLength);
+    return { bytesWritten: dataResult.bytesWritten, cbwBytesWritten: cbwResult.bytesWritten, csw: csw.data };
+  }
+
   async function reset(devNo) {
     const entry = sessions.get(devNo);
     if (!entry) return;
     await entry.device.reset().catch(() => {});
   }
 
-  return { list, open, close, controlOut, bulkOut, bulkIn, reset };
+  return { list, open, close, controlOut, bulkOut, bulkIn, writeExchange, reset };
 }

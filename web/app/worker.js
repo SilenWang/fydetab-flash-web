@@ -14,7 +14,13 @@
 import './wasm/wasm_exec.js';
 import { createBridge } from './bridge.js';
 import { createMockHost } from './mock-host.js';
+import { CBW_LENGTH, CBW_SIGNATURE, CSW_LENGTH } from './protocol.js';
 import { openZipImage, summarizePackage } from './zip-source.js';
+
+// WRITE_LBA is deliberately absent from protocol.js's read-only command table;
+// the write path declares its opcode in internal/uf/write.go. worker.js only
+// needs it to recognise the 31-byte CBW that opens a write exchange.
+const OP_WRITE_LBA = 0x15;
 
 const RPC_TIMEOUT_MS = 15000;
 
@@ -43,34 +49,122 @@ function callHost(method, args, transfer) {
       reject(new Error(`${method} timed out after ${RPC_TIMEOUT_MS} ms (main thread did not answer)`));
     }, RPC_TIMEOUT_MS);
     pendingRpc.set(id, { resolve, reject, timer });
-    post({ type: 'host', id, method, args }, transfer);
+    try {
+      post({ type: 'host', id, method, args }, transfer);
+    } catch (err) {
+      pendingRpc.delete(id);
+      clearTimeout(timer);
+      reject(err);
+    }
   });
 }
 
+function byteView(data) {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  return new Uint8Array(data ?? 0);
+}
+
+// transferFor returns the ArrayBuffers that can move instead of being copied by
+// structured clone. A view that only covers part of its buffer must stay a
+// copy, because transferring the whole buffer would also detach its neighbours.
+function transferFor(...views) {
+  const transfer = [];
+  for (const view of views) {
+    if (!(view instanceof Uint8Array)) continue;
+    if (view.byteOffset !== 0 || view.byteLength !== view.buffer.byteLength) continue;
+    if (!(view.buffer instanceof ArrayBuffer)) continue;
+    if (!transfer.includes(view.buffer)) transfer.push(view.buffer);
+  }
+  return transfer;
+}
+
+function isWriteLbaCBW(bytes) {
+  if (bytes.byteLength !== CBW_LENGTH) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return view.getUint32(0, true) === CBW_SIGNATURE && bytes[12] === 0x00 && bytes[15] === OP_WRITE_LBA;
+}
+
 function rpcHost() {
+  // One WRITE_LBA block used to be three Worker↔main round trips (CBW, data,
+  // CSW). The Go core still awaits the same three bridge calls in the same
+  // order; rpcHost holds the CBW and the CSW locally so the main thread sees a
+  // single `writeExchange` call that performs the exact same USB sequence:
+  // bulkOut(CBW 31 B) → bulkOut(data) → bulkIn(CSW 13 B).
+  const pendingCbw = new Map(); // devNo -> { endpoint, bytes }
+  const pendingCsw = new Map(); // devNo -> { endpoint, bytes }
+
+  function clearWriteState(devNo) {
+    if (devNo === undefined) {
+      pendingCbw.clear();
+      pendingCsw.clear();
+      return;
+    }
+    pendingCbw.delete(devNo);
+    pendingCsw.delete(devNo);
+  }
+
   return {
     // The main thread returns the RawInfo array itself; bridge.js wraps it in
     // the {devices:[...]} JSON envelope the Go core decodes.
     list() {
+      clearWriteState();
       return callHost('list', []);
     },
     open(devNo, handle) {
+      clearWriteState(devNo);
       return callHost('open', [devNo, handle]);
     },
     close(devNo) {
+      clearWriteState(devNo);
       return callHost('close', [devNo]);
     },
     async controlOut(devNo, requestType, request, value, index, data) {
-      return callHost('controlOut', [devNo, requestType, request, value, index, data instanceof Uint8Array ? data : new Uint8Array(data ?? 0)]);
+      clearWriteState(devNo);
+      const bytes = byteView(data);
+      return callHost('controlOut', [devNo, requestType, request, value, index, bytes], transferFor(bytes));
     },
     async bulkOut(devNo, endpoint, data) {
-      return callHost('bulkOut', [devNo, endpoint, data instanceof Uint8Array ? data : new Uint8Array(data ?? 0)]);
+      const bytes = byteView(data);
+      const pending = pendingCbw.get(devNo);
+      if (isWriteLbaCBW(bytes)) {
+        // Hold the CBW until its data stage arrives. If a previous CBW never
+        // got data (aborted write), replace it: nothing was sent on USB yet.
+        pendingCbw.set(devNo, { endpoint, bytes });
+        return { bytesWritten: bytes.byteLength };
+      }
+      if (!pending) {
+        return callHost('bulkOut', [devNo, endpoint, bytes], transferFor(bytes));
+      }
+      pendingCbw.delete(devNo);
+      try {
+        const reply = await callHost(
+          'writeExchange',
+          [devNo, pending.endpoint, pending.bytes, endpoint, bytes, CSW_LENGTH],
+          transferFor(pending.bytes, bytes),
+        );
+        pendingCsw.set(devNo, { bytes: byteView(reply.csw) });
+        return { bytesWritten: reply.bytesWritten };
+      } catch (err) {
+        clearWriteState(devNo);
+        throw err;
+      }
     },
     async bulkIn(devNo, endpoint, length) {
+      const ready = pendingCsw.get(devNo);
+      if (ready) {
+        pendingCsw.delete(devNo);
+        if (ready.bytes.byteLength !== length) {
+          throw new Error(`bulk IN endpoint ${endpoint}: CSW is ${ready.bytes.byteLength} bytes, asked for ${length}`);
+        }
+        return { data: ready.bytes };
+      }
       const reply = await callHost('bulkIn', [devNo, endpoint, length]);
       return { data: new Uint8Array(reply.data) };
     },
     reset(devNo) {
+      clearWriteState(devNo);
       return callHost('reset', [devNo]);
     },
   };

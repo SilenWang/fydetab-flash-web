@@ -469,6 +469,7 @@ async function handleHostCall(msg) {
     const value = await fn(...msg.args);
     const transfer = [];
     if (value && value.data instanceof ArrayBuffer) transfer.push(value.data);
+    if (value && value.csw instanceof ArrayBuffer) transfer.push(value.csw);
     worker.postMessage({ type: 'host-reply', id: msg.id, ok: true, value }, transfer);
   } catch (err) {
     log.error('usb', `${msg.method}: ${err?.message ?? err}`);
