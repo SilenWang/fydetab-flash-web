@@ -65,7 +65,10 @@ type Report struct {
 	GPT       *GPTReport       `json:"gpt,omitempty"`
 	Parameter *ParameterReport `json:"parameter,omitempty"`
 	Erase     *EraseReport     `json:"erase,omitempty"`
-	Device    DeviceReport     `json:"device"`
+	// TransferLimit records the explicit WRITE_LBA size probe when enabled;
+	// nil on the default path so the report stays byte-for-byte unchanged.
+	TransferLimit *TransferLimitReport `json:"transferLimit,omitempty"`
+	Device        DeviceReport         `json:"device"`
 	// Loader is the Download Boot blob's identity (source, sha256, build
 	// date, chip check), recorded whether or not the device needed it.
 	Loader *LoaderReport `json:"loader,omitempty"`
@@ -142,6 +145,23 @@ type EraseReport struct {
 	Bytes  int64     `json:"bytes"`
 	Status string    `json:"status"`
 	Detail string    `json:"detail,omitempty"`
+}
+
+// TransferLimitAttempt is one candidate size the WRITE_LBA probe tried.
+type TransferLimitAttempt struct {
+	Sectors int    `json:"sectors"`
+	OK      bool   `json:"ok"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+// TransferLimitReport records how the WRITE_LBA transfer limit was chosen when
+// Options.ProbeTransferLimit is enabled.
+type TransferLimitReport struct {
+	LBA             uint32                 `json:"lba"`
+	InitialSectors  int                    `json:"initialSectors"`
+	SelectedSectors int                    `json:"selectedSectors"`
+	Fallback        bool                   `json:"fallback"`
+	Attempts        []TransferLimitAttempt `json:"attempts,omitempty"`
 }
 
 // DeviceReport is what the pre-flight phases learned from the device.
@@ -365,6 +385,11 @@ func (r *runner) run(ctx context.Context) error {
 	}
 	if err := r.readFlashInfo(ctx); err != nil {
 		return err
+	}
+	if r.opts.ProbeTransferLimit {
+		if err := r.probeTransferLimit(ctx); err != nil {
+			return err
+		}
 	}
 	if err := r.gptStage(ctx); err != nil {
 		return err
@@ -765,6 +790,70 @@ func (r *runner) readFlashInfo(ctx context.Context) error {
 	}
 	r.endPhase("ok", fmt.Sprintf("flash %d 扇区（%d MiB），目标 LBA 在范围内", sectors, info.FlashSizeBytes>>20))
 	return nil
+}
+
+// probeTransferLimit negotiates the WRITE_LBA size on an explicitly enabled
+// run. The probe writes its pattern to a safe LBA (Options.ProbeLBA, or the
+// start of the first planned item large enough for the largest candidate), so
+// the normal item write overwrites the probe bytes afterwards. Any rejection
+// or cancellation resets the writer to the 128-sector default; a device that
+// accepts no larger size simply continues at the default.
+func (r *runner) probeTransferLimit(ctx context.Context) error {
+	initial := r.dev.write.limitSectors()
+	lba, ok := r.probeTransferLBA()
+	if !ok {
+		warning := fmt.Sprintf("WRITE_LBA 上限探测已开启，但计划里没有至少 %d 扇区的可写 item 作为安全探测区；保持 %d 扇区默认值",
+			probeMaxTransferSectors, MaxTransferSectors)
+		r.rep.Warnings = append(r.rep.Warnings, warning)
+		r.event(PhaseFlash, "warn", "", warning)
+		r.rep.TransferLimit = &TransferLimitReport{InitialSectors: initial, SelectedSectors: initial, Fallback: true}
+		return nil
+	}
+	selected, attempts, err := r.dev.write.probeTransferLimit(ctx, lba, probeTransferCandidates)
+	fallback := selected == MaxTransferSectors
+	r.rep.TransferLimit = &TransferLimitReport{
+		LBA: lba, InitialSectors: initial, SelectedSectors: selected,
+		Fallback: fallback, Attempts: attempts,
+	}
+	if err != nil {
+		return r.fail(PhaseFlash, "", ErrCancelled, fmt.Sprintf("探测 WRITE_LBA 上限（LBA 0x%x）时被取消", lba), cancelHint(), err)
+	}
+	if fallback {
+		detail := "没有候选通过 CSW + 读回校验"
+		if len(attempts) > 0 {
+			last := attempts[len(attempts)-1]
+			if last.Detail != "" {
+				detail = last.Detail
+			}
+		}
+		warning := fmt.Sprintf("WRITE_LBA 上限探测未通过（LBA 0x%x: %s），已回退到 %d 扇区", lba, detail, selected)
+		r.rep.Warnings = append(r.rep.Warnings, warning)
+		r.event(PhaseFlash, "warn", "", warning)
+		return nil
+	}
+	msg := fmt.Sprintf("WRITE_LBA 上限探测通过：%d 扇区（LBA 0x%x），后续写入按此上限分块", selected, lba)
+	r.notes = append(r.notes, msg)
+	r.event(PhaseFlash, "info", "", msg)
+	return nil
+}
+
+// probeTransferLBA picks the scratch LBA for the probe: an explicit
+// Options.ProbeLBA wins; otherwise the first non-skipped item that can hold the
+// largest probe candidate is safe because that item is rewritten after probing.
+func (r *runner) probeTransferLBA() (uint32, bool) {
+	if r.opts.ProbeLBA != 0 {
+		return r.opts.ProbeLBA, true
+	}
+	need := int64(probeMaxTransferSectors) * SectorSize
+	for _, it := range r.plan.Items {
+		if r.skipped[it.Name] {
+			continue
+		}
+		if it.PaddedSize >= need {
+			return it.TargetLBA, true
+		}
+	}
+	return 0, false
 }
 
 // --- gpt / wl / erase / rd --------------------------------------------------

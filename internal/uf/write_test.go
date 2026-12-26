@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"testing"
 
 	"github.com/SilenWang/fydetab-flash-web/internal/rockusb"
@@ -265,4 +266,403 @@ func TestEncodeCommandCBWReadLBAWireFormat(t *testing.T) {
 	if got := binary.LittleEndian.Uint32(cbw[8:12]); got != 8*SectorSize {
 		t.Fatalf("transfer length = %d, want %d", got, 8*SectorSize)
 	}
+}
+
+// --- per-writer transfer limit and WRITE_LBA probe -------------------------
+
+func TestEncodeCommandCBWPerWriterLimitKeepsDefault(t *testing.T) {
+	for _, op := range []Op{OpReadLBA, OpWriteLBA} {
+		if _, err := EncodeCommandCBW(1, op, 0, MaxTransferSectors+1, (MaxTransferSectors+1)*SectorSize, methodImage); err == nil {
+			t.Fatalf("%s: EncodeCommandCBW must keep the default %d-sector cap", op.Name(), MaxTransferSectors)
+		}
+		if _, err := EncodeCommandCBW(1, op, 0, MaxTransferSectors, MaxTransferSectors*SectorSize, methodImage); err != nil {
+			t.Fatalf("%s: default-size CBW: %v", op.Name(), err)
+		}
+		if _, err := encodeCommandCBW(1, op, 0, 256, 256*SectorSize, methodImage, 256); err != nil {
+			t.Fatalf("%s: raised-limit 256-sector CBW: %v", op.Name(), err)
+		}
+		if _, err := encodeCommandCBW(1, op, 0, 257, 257*SectorSize, methodImage, 256); err == nil {
+			t.Fatalf("%s: a 257-sector CBW must still exceed a 256-sector limit", op.Name())
+		}
+		if _, err := encodeCommandCBW(1, op, 0, MaxCBWTransferSectors, MaxCBWTransferSectors*SectorSize, methodImage, MaxCBWTransferSectors); err != nil {
+			t.Fatalf("%s: largest protocol CBW: %v", op.Name(), err)
+		}
+	}
+}
+
+func TestTransferSectorOptionsNormalizeAndEnv(t *testing.T) {
+	t.Setenv(EnvProbeTransferLimit, "")
+	t.Setenv(EnvProbeLBA, "")
+
+	opts, warnings := Options{}.normalize()
+	if opts.TransferSectors != MaxTransferSectors || len(warnings) != 0 {
+		t.Fatalf("default transfer sectors = %d warnings=%v, want %d and no warnings",
+			opts.TransferSectors, warnings, MaxTransferSectors)
+	}
+	if opts.ProbeTransferLimit || opts.ProbeLBA != 0 {
+		t.Fatalf("default probe options = %+v, want disabled", opts)
+	}
+
+	opts, warnings = Options{TransferSectors: MaxCBWTransferSectors + 1}.normalize()
+	if opts.TransferSectors != MaxCBWTransferSectors || len(warnings) == 0 {
+		t.Fatalf("oversized transfer limit normalized to %d warnings=%v, want clamped to %d with a warning",
+			opts.TransferSectors, warnings, MaxCBWTransferSectors)
+	}
+	if look := newWriter(NewReplayTransport(nil), simLink(rockusb.ModeLoader), opts, &tracer{}); look.limitSectors() != MaxCBWTransferSectors {
+		t.Fatalf("writer limit = %d, want clamped protocol ceiling %d", look.limitSectors(), MaxCBWTransferSectors)
+	}
+
+	t.Setenv(EnvProbeTransferLimit, "true")
+	t.Setenv(EnvProbeLBA, "0x200")
+	opts, warnings = Options{}.normalize()
+	if !opts.ProbeTransferLimit || opts.ProbeLBA != 0x200 || len(warnings) != 0 {
+		t.Fatalf("env probe options = %+v warnings=%v, want enabled at LBA 0x200", opts, warnings)
+	}
+}
+
+func TestTransferLimitCanBeRaisedPerWriter(t *testing.T) {
+	const lba = uint32(0x100)
+	sim := newSimulator(SimConfig{FlashSectors: 0x4000}, rockusb.ModeLoader, nil)
+	opts := testOptions()
+	opts.TransferSectors = 256
+	w := newWriter(sim, sim.link, opts, &tracer{})
+
+	data := bytes.Repeat([]byte{0x3C}, 257*SectorSize)
+	if err := w.WriteLBAs(context.Background(), lba, data); err != nil {
+		t.Fatalf("WriteLBAs: %v", err)
+	}
+	writes := sim.Writes()
+	if len(writes) != 2 || writes[0].Sectors != 256 || writes[1].Sectors != 1 {
+		t.Fatalf("writes = %+v, want 256+1 sectors", writes)
+	}
+
+	got, err := w.ReadLBAs(context.Background(), lba, 300)
+	if err != nil {
+		t.Fatalf("ReadLBAs: %v", err)
+	}
+	if len(got) != 300*SectorSize {
+		t.Fatalf("read %d bytes, want %d", len(got), 300*SectorSize)
+	}
+	if !bytes.Equal(got[:len(data)], data) {
+		t.Fatal("readback of the raised-limit write differs")
+	}
+}
+
+// transferLimitTransport rejects READ_LBA/WRITE_LBA CBWs larger than maxSectors
+// before they reach the simulator, modelling a device that accepts only up to a
+// certain transfer size.
+type transferLimitTransport struct {
+	inner      rockusb.Transport
+	maxSectors int
+}
+
+func (t *transferLimitTransport) ControlOut(requestType, request, value, index uint16, data []byte) (int, error) {
+	return t.inner.ControlOut(requestType, request, value, index, data)
+}
+
+func (t *transferLimitTransport) BulkOut(endpoint uint8, data []byte) (int, error) {
+	if len(data) == rockusb.CBWLength && binary.LittleEndian.Uint32(data[0:4]) == rockusb.CBWSignature {
+		op := Op(data[15])
+		sectors := int(binary.BigEndian.Uint16(data[22:24]))
+		if (op == OpReadLBA || op == OpWriteLBA) && sectors > t.maxSectors {
+			return 0, fmt.Errorf("fake device rejects %s of %d sectors (max %d)", op.Name(), sectors, t.maxSectors)
+		}
+	}
+	return t.inner.BulkOut(endpoint, data)
+}
+
+func (t *transferLimitTransport) BulkIn(endpoint uint8, length int) ([]byte, error) {
+	return t.inner.BulkIn(endpoint, length)
+}
+
+func (t *transferLimitTransport) Reset() error { return t.inner.Reset() }
+
+func TestProbeTransferLimitAdoptsLargestSupported(t *testing.T) {
+	const probeLBA = uint32(0x100)
+	for _, tc := range []struct {
+		name       string
+		maxSectors int
+		want       int
+	}{
+		{"accepts 1024", 1024, 1024},
+		{"accepts up to 512", 512, 512},
+		{"accepts up to 256", 256, 256},
+		{"accepts only 128", 128, 128},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sim := newSimulator(SimConfig{FlashSectors: 0x4000}, rockusb.ModeLoader, nil)
+			tr := &transferLimitTransport{inner: sim, maxSectors: tc.maxSectors}
+			w := newWriter(tr, sim.link, testOptions(), &tracer{})
+			selected, attempts, err := w.probeTransferLimit(context.Background(), probeLBA, nil)
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			if selected != tc.want || w.limitSectors() != tc.want {
+				t.Fatalf("selected=%d writer limit=%d, want %d (attempts %+v)", selected, w.limitSectors(), tc.want, attempts)
+			}
+			wantFallback := tc.want == MaxTransferSectors
+			if got := selected == MaxTransferSectors; got != wantFallback {
+				t.Fatalf("fallback=%t, want %t (attempts %+v)", got, wantFallback, attempts)
+			}
+			if len(attempts) == 0 {
+				t.Fatal("probe made no attempts")
+			}
+			if tc.want > MaxTransferSectors {
+				if last := attempts[len(attempts)-1]; last.Sectors != tc.want || !last.OK {
+					t.Fatalf("last attempt = %+v, want accepted %d", last, tc.want)
+				}
+			} else {
+				for _, att := range attempts {
+					if att.OK {
+						t.Fatalf("attempt %+v unexpectedly accepted on a 128-sector-only device", att)
+					}
+				}
+			}
+
+			// The accepted limit must drive subsequent ordinary writes.
+			const followLBA = uint32(0x1000)
+			if err := w.WriteLBAs(context.Background(), followLBA, bytes.Repeat([]byte{0x44}, 2*tc.want*SectorSize)); err != nil {
+				t.Fatalf("follow-up write: %v", err)
+			}
+			var follow []SimWrite
+			for _, wr := range sim.Writes() {
+				if wr.LBA >= followLBA {
+					follow = append(follow, wr)
+				}
+			}
+			if len(follow) != 2 || follow[0].Sectors != tc.want || follow[1].Sectors != tc.want {
+				t.Fatalf("follow-up writes = %+v, want two chunks of %d sectors", follow, tc.want)
+			}
+		})
+	}
+}
+
+func TestProbeTransferLimitCSWRejectFallsBackTo128(t *testing.T) {
+	const probeLBA = uint32(0x100)
+	opWrite := OpWriteLBA
+	sim := newSimulator(SimConfig{
+		FlashSectors: 0x4000,
+		Faults:       []SimFault{{Kind: SimFailed, LBA: u32Ptr(probeLBA), Op: &opWrite, Times: -1}},
+	}, rockusb.ModeLoader, nil)
+	w := newWriter(sim, sim.link, testOptions(), &tracer{})
+
+	selected, attempts, err := w.probeTransferLimit(context.Background(), probeLBA, nil)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if selected != MaxTransferSectors || w.limitSectors() != MaxTransferSectors {
+		t.Fatalf("selected=%d writer limit=%d, want fallback %d", selected, w.limitSectors(), MaxTransferSectors)
+	}
+	if len(attempts) != 3 {
+		t.Fatalf("attempts = %+v, want 1024/512/256 all rejected", attempts)
+	}
+	for _, att := range attempts {
+		if att.OK || att.Detail == "" {
+			t.Fatalf("attempt %+v should carry a rejection detail", att)
+		}
+	}
+
+	// A rejected probe must not poison the writer for later normal writes.
+	const followLBA = uint32(0x1000)
+	if err := w.WriteLBAs(context.Background(), followLBA, bytes.Repeat([]byte{0x55}, 256*SectorSize)); err != nil {
+		t.Fatalf("follow-up write after failed probe: %v", err)
+	}
+	var follow []SimWrite
+	for _, wr := range sim.Writes() {
+		if wr.LBA >= followLBA {
+			follow = append(follow, wr)
+		}
+	}
+	if len(follow) != 2 || follow[0].Sectors != MaxTransferSectors || follow[1].Sectors != MaxTransferSectors {
+		t.Fatalf("follow-up writes = %+v, want two %d-sector chunks", follow, MaxTransferSectors)
+	}
+}
+
+func TestProbeTransferLimitReadbackMismatchFallsBackTo128(t *testing.T) {
+	const probeLBA = uint32(0x100)
+	sim := newSimulator(SimConfig{FlashSectors: 0x4000}, rockusb.ModeLoader, nil)
+	tr := &corruptReads{inner: sim, lba: probeLBA}
+	w := newWriter(tr, sim.link, testOptions(), &tracer{})
+
+	selected, attempts, err := w.probeTransferLimit(context.Background(), probeLBA, nil)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if selected != MaxTransferSectors || w.limitSectors() != MaxTransferSectors {
+		t.Fatalf("selected=%d writer limit=%d, want fallback %d", selected, w.limitSectors(), MaxTransferSectors)
+	}
+	if len(attempts) != 1 || attempts[0].Sectors != probeMaxTransferSectors || attempts[0].OK || attempts[0].Detail != "read-back mismatch" {
+		t.Fatalf("attempts = %+v, want a single 1024-sector mismatch", attempts)
+	}
+
+	const followLBA = uint32(0x1000)
+	if err := w.WriteLBAs(context.Background(), followLBA, bytes.Repeat([]byte{0x66}, 256*SectorSize)); err != nil {
+		t.Fatalf("follow-up write after read-back mismatch: %v", err)
+	}
+	var follow []SimWrite
+	for _, wr := range sim.Writes() {
+		if wr.LBA >= followLBA {
+			follow = append(follow, wr)
+		}
+	}
+	if len(follow) != 2 || follow[0].Sectors != MaxTransferSectors || follow[1].Sectors != MaxTransferSectors {
+		t.Fatalf("follow-up writes = %+v, want two %d-sector chunks", follow, MaxTransferSectors)
+	}
+}
+
+func TestProbeTransferLimitCancellationResetsLimit(t *testing.T) {
+	const probeLBA = uint32(0x100)
+	sim := newSimulator(SimConfig{FlashSectors: 0x4000}, rockusb.ModeLoader, nil)
+	w := newWriter(sim, sim.link, testOptions(), &tracer{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	selected, attempts, err := w.probeTransferLimit(ctx, probeLBA, nil)
+	if err == nil {
+		t.Fatalf("probe with a cancelled context returned nil error (attempts %+v)", attempts)
+	}
+	if CodeOf(err) != ErrCancelled {
+		t.Fatalf("probe error = %s, want ERR_CANCELLED", CodeName(CodeOf(err)))
+	}
+	if selected != MaxTransferSectors || w.limitSectors() != MaxTransferSectors {
+		t.Fatalf("selected=%d writer limit=%d, want reset to %d", selected, w.limitSectors(), MaxTransferSectors)
+	}
+
+	const followLBA = uint32(0x1000)
+	if err := w.WriteLBAs(context.Background(), followLBA, bytes.Repeat([]byte{0x77}, 256*SectorSize)); err != nil {
+		t.Fatalf("follow-up write after cancelled probe: %v", err)
+	}
+	var follow []SimWrite
+	for _, wr := range sim.Writes() {
+		if wr.LBA >= followLBA {
+			follow = append(follow, wr)
+		}
+	}
+	if len(follow) != 2 || follow[0].Sectors != MaxTransferSectors || follow[1].Sectors != MaxTransferSectors {
+		t.Fatalf("follow-up writes = %+v, want two %d-sector chunks", follow, MaxTransferSectors)
+	}
+}
+
+func TestRunProbeAdoptsLimitThroughRunner(t *testing.T) {
+	payload := bytes.Repeat([]byte{0xA5}, 1024*SectorSize)
+	plan := &Plan{
+		Chip:        "RK3588",
+		Items:       []Item{{Name: "payload", FileOffset: 0, Size: int64(len(payload)), PaddedSize: int64(len(payload)), TargetLBA: 0x100}},
+		DiskSectors: 0x4000,
+		DiskKnown:   true,
+	}
+	sim := newSimulator(SimConfig{Chip: "3588", FlashSectors: 0x4000}, rockusb.ModeLoader, nil)
+	opts := testOptions()
+	opts.ProbeTransferLimit = true // ProbeLBA zero derives the first large item's target
+
+	rep, err := Run(context.Background(), plan, &memSource{data: payload}, wrappedSimConnector{sim: sim}, opts)
+	if err != nil {
+		t.Fatalf("run: %v (report %+v)", err, rep)
+	}
+	if rep.TransferLimit == nil {
+		t.Fatal("report has no transferLimit probe record")
+	}
+	if got := rep.TransferLimit; got.LBA != 0x100 || got.SelectedSectors != 1024 || got.Fallback {
+		t.Fatalf("transferLimit = %+v, want LBA 0x100 selected 1024 without fallback", got)
+	}
+	if len(rep.Warnings) != 0 {
+		t.Fatalf("warnings = %v, want none for an accepted probe", rep.Warnings)
+	}
+	var writes []SimWrite
+	for _, wr := range sim.Writes() {
+		if wr.LBA == 0x100 {
+			writes = append(writes, wr)
+		}
+	}
+	if len(writes) != 2 || writes[0].Sectors != 1024 || writes[1].Sectors != 1024 {
+		t.Fatalf("writes at item LBA = %+v, want probe + item each 1024 sectors", writes)
+	}
+	got, err := sim.FlashAt(0x100, len(payload))
+	if err != nil {
+		t.Fatalf("read item flash: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("item flash does not match payload after probe adoption")
+	}
+}
+
+func TestRunProbeRejectsAndFallsBackWithoutBreakingWrite(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x5A}, 1024*SectorSize)
+	plan := &Plan{
+		Chip:        "RK3588",
+		Items:       []Item{{Name: "payload", FileOffset: 0, Size: int64(len(payload)), PaddedSize: int64(len(payload)), TargetLBA: 0x1000}},
+		DiskSectors: 0x4000,
+		DiskKnown:   true,
+	}
+	sim := newSimulator(SimConfig{Chip: "3588", FlashSectors: 0x4000}, rockusb.ModeLoader, nil)
+	opWrite := OpWriteLBA
+	// Probe LBA is separate from the item target so a permanently rejecting
+	// probe LBA can prove the item still writes normally afterwards.
+	sim.faults = append(sim.faults, SimFault{Kind: SimFailed, LBA: u32Ptr(0x200), Op: &opWrite, Times: -1})
+	opts := testOptions()
+	opts.ProbeTransferLimit = true
+	opts.ProbeLBA = 0x200
+
+	rep, err := Run(context.Background(), plan, &memSource{data: payload}, wrappedSimConnector{inner: nil, sim: sim}, opts)
+	if err != nil {
+		t.Fatalf("run: %v (report %+v)", err, rep)
+	}
+	if rep.TransferLimit == nil {
+		t.Fatal("report has no transferLimit probe record")
+	}
+	if rep.TransferLimit.SelectedSectors != MaxTransferSectors || !rep.TransferLimit.Fallback {
+		t.Fatalf("transferLimit = %+v, want fallback to %d", rep.TransferLimit, MaxTransferSectors)
+	}
+	foundWarning := false
+	for _, w := range rep.Warnings {
+		if bytes.Contains([]byte(w), []byte("回退到 128 扇区")) {
+			foundWarning = true
+		}
+	}
+	if !foundWarning {
+		t.Fatalf("warnings = %v, want a probe fallback warning", rep.Warnings)
+	}
+	var itemWrites []SimWrite
+	for _, wr := range sim.Writes() {
+		if wr.LBA >= 0x1000 {
+			itemWrites = append(itemWrites, wr)
+		}
+	}
+	if len(itemWrites) != len(payload)/SectorSize/MaxTransferSectors {
+		t.Fatalf("item writes = %+v, want %d chunks of %d sectors",
+			itemWrites, len(payload)/SectorSize/MaxTransferSectors, MaxTransferSectors)
+	}
+	for _, wr := range itemWrites {
+		if wr.Sectors != MaxTransferSectors {
+			t.Fatalf("item write chunk = %+v, want %d sectors", wr, MaxTransferSectors)
+		}
+	}
+	got, err := sim.FlashAt(0x1000, len(payload))
+	if err != nil {
+		t.Fatalf("read item flash: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("item flash does not match payload after probe fallback")
+	}
+}
+
+// wrappedSimConnector adapts a prebuilt simulator to the Connector interface so
+// a test can inspect the same instance the runner used.
+type wrappedSimConnector struct {
+	inner Connector
+	sim   *Simulator
+}
+
+func (c wrappedSimConnector) Open(ctx context.Context) (rockusb.Transport, rockusb.Link, error) {
+	if c.inner != nil {
+		return c.inner.Open(ctx)
+	}
+	return c.sim, c.sim.link, nil
+}
+
+func (c wrappedSimConnector) Close() error {
+	if c.inner != nil {
+		return c.inner.Close()
+	}
+	return nil
 }
