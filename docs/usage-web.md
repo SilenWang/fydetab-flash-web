@@ -49,6 +49,29 @@
 
 > 引导程序（loader）由镜像自带，仓库不分发 Rockchip loader blob，也不联网获取。
 
+## 传输 trace 与 WRITE_LBA 上限探测（真机验证方案 2）
+
+页面默认行为不变：每次 `WRITE_LBA` 最多 128 扇区（64 KiB），探测关闭。日志里会记录**采样后的
+USB transfer trace**：每条一行（如 `bulk-out RKU_WriteLBA/data 65536 B 4.8 ms`），导出 NDJSON 的
+`meta` 里带 `stage`（`cbw` / `data` / `csw`）、`length`、`durationMs`；同一块的 cbw + data + csw
+总是成组出现。为不超过日志 5000 条的内存上限，trace 按交换自适应采样（约几百条；重试与失败
+传输不丢），日志里会写明保留了多少 / 共多少；导出 header 的 `probe` 与 `transferLimit` 记录本次
+是否开启探测以及最终采用的上限。
+
+验证方案 2（把 `WRITE_LBA` 放宽到 256 / 512 / 1024 扇区）：
+
+1. 用浏览器标签页打开
+   `https://silenwang.github.io/fydetab-flash-web/app/?probe=1`（可加 `&probeLba=0x4000` 固定探测
+   用的安全 LBA；不加则由内核挑第一个够大的 item，写完后会被正常写入覆盖）。安装版 PWA 的启动
+   地址不带参数，验证时用标签页打开这个地址即可。
+2. 照常选镜像、授权设备、开始刷写。日志会先写 `WRITE_LBA 上限探测：开启/关闭`，结束后写
+   `WRITE_LBA 传输上限：N 扇区（LBA 0x…，初始 128）` 与 `探测记录：1024 ✓ · …`。
+3. 导出日志（NDJSON），看 `meta.stage` / `length` / `durationMs`：
+   - 对比 `data` 与 `cbw` / `csw` 的耗时：判断 13 MB/s 的瓶颈在数据搬运还是每次交换的应答时延；
+   - 写入期间是否出现 128 / 256 / 512 KiB 的 `WRITE_LBA` `data` 行，以及实际速度。
+4. 探测被拒时内核自动回退到 128 扇区（日志里是 `未通过探测，已回退默认值` 与每个候选的结果），
+   写入路径与默认完全一致。
+
 ## 暗色与窄屏
 
 主题跟随系统，不需要开关；配色全部走同一套 token，暗色下各块的面色、品牌红与日志的等宽字体保持一致。

@@ -188,7 +188,8 @@ test('local dev serves the latest files without a stale service worker', () => {
   assert.match(app, /if \(LOCAL_DEV && !FORCE_SW\)/, 'loopback must skip registration unless ?sw=1 opts in');
   assert.match(app, /navigator\.serviceWorker\.getRegistrations\?\./, 'dev must unregister stale workers');
   assert.match(app, /pwa\.devNoCache/, 'dev must say the service worker is disabled');
-  assert.match(app, /new URLSearchParams\(globalThis\.location\?\.search \?\? ''\)\.has\('sw'\)/, '?sw=1 must remain an explicit opt-in');
+  assert.match(app, /const QUERY = new URLSearchParams\(globalThis\.location\?\.search \?\? ''\)/, '?sw=1 must remain an explicit opt-in');
+  assert.match(app, /const FORCE_SW = QUERY\.has\('sw'\)/, '?sw=1 must remain an explicit opt-in');
   assert.match(serve, /5174/, 'dev server default port must differ from the old cached 5173 origin');
   assert.match(serve, /cache-control': 'no-store'/, 'dev responses must not be cached');
   assert.match(pixi, /serve\.mjs web 5174/, 'pixi run dev must bind the fresh 5174 origin');
@@ -215,6 +216,29 @@ test('app.js declares each top-level name once', () => {
   }
   const duplicated = [...names].filter(([, count]) => count > 1).map(([name]) => name);
   assert.deepEqual(duplicated, [], `app.js declares these names more than once: ${duplicated.join(', ')}`);
+});
+
+test('the page logs per-transfer traces and keeps the WRITE_LBA probe explicit', () => {
+  const app = read('app.js');
+  // The write path posts one uf-event per sampled transfer; it must become a
+  // log line whose NDJSON meta carries stage + length + durationMs.
+  assert.match(app, /msg\.kind === 'trace'/, 'trace events from the core must reach the page log');
+  assert.match(app, /function transferMeta\(t\)/, 'a transfer needs its machine-readable meta');
+  assert.match(app, /stage: t\.stage \?\? null/);
+  assert.match(app, /length: t\.length \?\? 0/);
+  assert.match(app, /durationMs: t\.durationMs \?\? 0/);
+  assert.match(app, /log\.debug\('usb', transferLine\(t\), transferMeta\(t\)\)/);
+
+  // 方案 2 is opt-in: without ?probe=1 no probe option is sent at all, so the
+  // core keeps its 128-sector default.
+  assert.match(app, /const PROBE = parseProbeQuery\(QUERY\)/);
+  assert.match(app, /function probeRunOptions\(\)/);
+  assert.match(app, /if \(!PROBE\.enabled\) return \{\};/);
+  assert.match(app, /probeTransferLimit: true/);
+  assert.match(app, /const opts = \{ \.\.\.planOptions\(\), deviceHandle: currentHandle\(\), \.\.\.probeRunOptions\(\) \}/);
+  // The exported NDJSON says which path ran and what the probe adopted.
+  assert.match(app, /probe: \{ enabled: PROBE\.enabled, lba: PROBE\.lba \|\| null \}/);
+  assert.match(app, /transferLimit: state\.transferLimit \?\? null/);
 });
 
 test('styles keep [hidden] authoritative', () => {

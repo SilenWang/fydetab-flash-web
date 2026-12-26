@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"sync"
 	"syscall/js"
 	"time"
@@ -111,6 +112,11 @@ type ufOptions struct {
 	Retries       int
 	Timeout       time.Duration
 	ReenumTimeout time.Duration
+	// ProbeTransferLimit/ProbeLBA are the explicit WRITE_LBA size probe (方案 2).
+	// Both default off/zero, which leaves the write path at the 128-sector
+	// default; the page only sets them when asked to with a URL parameter.
+	ProbeTransferLimit bool
+	ProbeLBA           uint32
 }
 
 func ufOptionsFromJS(v js.Value) (ufOptions, error) {
@@ -141,6 +147,14 @@ func ufOptionsFromJS(v js.Value) (ufOptions, error) {
 	}
 	if n := v.Get("reenumTimeoutMs"); n.Type() == js.TypeNumber {
 		opts.ReenumTimeout = millis(int64(n.Int()))
+	}
+	opts.ProbeTransferLimit = v.Get("probeTransferLimit").Truthy()
+	if n := v.Get("probeLba"); n.Type() == js.TypeNumber {
+		lba := n.Float()
+		if lba < 0 || lba > math.MaxUint32 {
+			return opts, fmt.Errorf("probeLba %v is outside 0..%d", lba, uint64(math.MaxUint32))
+		}
+		opts.ProbeLBA = uint32(lba)
 	}
 	if name := v.Get("loaderName"); name.Type() == js.TypeString {
 		opts.LoaderName = name.String()
@@ -215,8 +229,12 @@ type ufRunResult struct {
 	Loader *imageplan.EmbeddedLoader `json:"loader,omitempty"`
 	Facts  ufFacts                   `json:"facts"`
 	Run    *uf.Report                `json:"run,omitempty"`
-	Kind   string                    `json:"kind,omitempty"`
-	Error  string                    `json:"error,omitempty"`
+	// Trace is how much of the USB transfer trace reached the page; the page
+	// prints it next to the summary so a sampled trace is never mistaken for
+	// every transfer of the run.
+	Trace *uf.TraceSampleStats `json:"trace,omitempty"`
+	Kind  string               `json:"kind,omitempty"`
+	Error string               `json:"error,omitempty"`
 }
 
 // buildUfPlan parses the image, builds the one planner's report and projects it
@@ -423,15 +441,27 @@ func ufRun(_ js.Value, args []js.Value) any {
 			}
 		}
 
+		// Every USB transfer carries its stage/length/durationMs to the page
+		// log, sampled per exchange so a multi-GiB write cannot fill the log's
+		// 5000-entry ring (see internal/uf/trace.go).
+		sampler := uf.NewTraceSampler(uf.DefaultTraceHeadExchanges, uf.DefaultTraceGrowEvery)
 		runOpts := uf.Options{
 			Timeout:            opts.Timeout,
 			SkipSignatureCheck: opts.Mock,
 			SkipReadback:       opts.Mock,
-			Retries:       opts.Retries,
-			ChunkSize:     opts.ChunkSize,
-			EraseTail:     mustEraseMode(opts.EraseTail),
-			NoReset:       opts.NoReset,
-			ReenumTimeout: opts.ReenumTimeout,
+			Retries:            opts.Retries,
+			ChunkSize:          opts.ChunkSize,
+			EraseTail:          mustEraseMode(opts.EraseTail),
+			NoReset:            opts.NoReset,
+			ReenumTimeout:      opts.ReenumTimeout,
+			ProbeTransferLimit: opts.ProbeTransferLimit,
+			ProbeLBA:           opts.ProbeLBA,
+			Trace: func(tr rockusb.Transfer) {
+				kept := sampler.Admit(tr)
+				if kept && emit != nil {
+					emit("trace", uf.TransferEventOf(tr))
+				}
+			},
 			Event: func(ev uf.Event) {
 				if emit != nil {
 					emit("event", ev)
@@ -468,6 +498,8 @@ func ufRun(_ js.Value, args []js.Value) any {
 		defer cancel()
 		out, runErr := uf.Run(ctx, plan, src, conn, runOpts)
 		res.Run = out
+		stats := sampler.Stats()
+		res.Trace = &stats
 		if out != nil && out.Loader != nil {
 			// The report records what was actually sent; the page's loader
 			// block keeps the plan's identity (same blob, richer fields).

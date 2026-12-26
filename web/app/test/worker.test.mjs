@@ -206,3 +206,36 @@ test('a uf-plan reply is not posted as a write result', async () => {
   assert.equal(reply.result.kind, undefined);
   assert.ok(reply.result.report, 'the reply still carries the plan report');
 });
+
+// The write path's page side: uf-run must stream one uf-event per sampled USB
+// transfer and pass the explicit WRITE_LBA probe options through to the core.
+test('a uf-run streams transfer traces and passes the WRITE_LBA probe options through', async () => {
+  await loaded;
+  messages.length = 0;
+  globalThis.self.onmessage({ data: { type: 'mode', mode: 'mock' } });
+  await waitFor((m) => m.type === 'mode', 5000, 'mode ack');
+
+  const id = 515151;
+  messages.length = 0;
+  await globalThis.self.onmessage({
+    data: {
+      type: 'uf-run',
+      id,
+      demo: true,
+      opts: { mock: true, eraseTail: 'none', chunkSize: 1 << 20, probeTransferLimit: true },
+    },
+  });
+  const reply = await waitFor((m) => m.type === 'uf-result' && m.id === id, 60000, 'uf run reply');
+  assert.equal(reply.result.ok, true, reply.result.error);
+  assert.equal(reply.result.run.transferLimit.selectedSectors, 1024);
+  assert.ok(reply.result.trace.transfersKept > 0, 'the reply must carry the trace stats');
+
+  const traces = messages.filter((m) => m.type === 'uf-event' && m.id === id && m.kind === 'trace');
+  assert.equal(traces.length, reply.result.trace.transfersKept, 'every kept transfer must be posted once');
+  const withTiming = traces.find(
+    (m) => m.payload.opName === 'RKU_WriteLBA' && m.payload.stage === 'data' && m.payload.length === 1024 * 512,
+  );
+  assert.ok(withTiming, 'no 1024-sector WRITE_LBA data transfer reached the page');
+  assert.equal(typeof withTiming.payload.durationMs, 'number');
+  assert.ok(withTiming.payload.durationMs >= 0);
+});

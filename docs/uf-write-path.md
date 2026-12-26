@@ -34,9 +34,15 @@
 - `[17:21] dwAddress`（LBA，最多 32 位）；
 - `[22:24] usLength`（扇区数，16 位）。
 
-一次 `WRITE_LBA` 的数据阶段最多 **128 扇区（64 KiB）**，这是上游 `DEFAULT_RW_LBA`；一次
+一次 `WRITE_LBA` 的数据阶段默认最多 **128 扇区（64 KiB）**，这是上游 `DEFAULT_RW_LBA`；一次
 `ERASE_LBA` 最多 **32768 扇区（16 MiB）**，对应 `erase_partition`。`uf` 的“分块 1–4 MiB”是
 **进度/重试粒度**（`--chunk-size`，默认 4 MiB）：一个 chunk 会被 `WriteLBAs` 再拆成多个 64 KiB 传输。
+
+方案 2 的 `WRITE_LBA` 上限探测默认关闭：`Options.ProbeTransferLimit`（或环境变量
+`UF_PROBE_TRANSFER_LIMIT=1`）显式开启后，内核按 1024 → 512 → 256 扇区依次在安全 LBA（`Options.ProbeLBA`，
+否则取第一个够大的 item）写入确定性 pattern 并逐字节读回，采用第一个通过的大小；
+`Report.TransferLimit` 记录每个候选与最终值，全部被拒时回退 128 扇区并记 warning。浏览器页面用
+URL 参数 `?probe=1`（可加 `?probeLba=0x…`）开启，默认路径不变，见 [usage-web.md](usage-web.md)。
 
 ## 3. 超时与重试
 
@@ -239,6 +245,12 @@ pixi run uf --mock --log uf.ndjson update.img             # 导出 JSON 日志
 日志写失败不会把成功的刷写变成失败：`Recorder` 记住第一个错误并丢弃后续记录，
 `Recorder.Err()` 报告它。
 
+浏览器里的页面日志（`web/app/logs.js`，内存上限 5000 条）不是完整的 `uf-log/1`：它把每次 USB
+transfer 投影成 `stage` / `length` / `durationMs`（外加 `seq` / `opName` / `status` / `note`），
+按交换采样后记录（`internal/uf/trace.go`：前 32 个交换全留，之后每留 16 个交换步长翻倍；
+重试与失败/短传输永不丢弃）。3.8 GiB、128 扇区的写入约保留 700 条传输；导出的 NDJSON 每条带
+同字段的 `meta`，header 另写 `probe`（是否 `?probe=1`）与本次 `transferLimit`。
+
 ## 9. WebUSB 绑定与 loader 自检（M3b）
 
 ### 9.1 loader 从哪来
@@ -288,7 +300,9 @@ category `loader-chip-mismatch`），**一次 `Open` 都不会发生**。这是�
 
 ## 10. 仍需真机确认的清单
 
-1. `WRITE_LBA` 的单次 128 扇区上限、CSW 时序与 RK3588 loader 的实际行为；
+1. `WRITE_LBA` 的单次传输上限（默认 128 扇区）与 RK3588 loader 的实际接受值（方案 2 的
+   256 / 512 / 1024 扇区探测）、CSW 时序；页面 `?probe=1` 导出的 NDJSON 里逐块看 `cbw` / `data` /
+   `csw` 的 `durationMs`；
 2. IDB 字节模型（第 5 节全部三项）；
 3. 擦除尾部是否必要/如何生效（第 6 节）；
 4. `DEVICE_RESET` 后设备重新枚举的时序与浏览器授权失效方式；

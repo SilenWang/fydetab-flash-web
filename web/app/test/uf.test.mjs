@@ -118,6 +118,79 @@ test('the wasm core plans and executes a write with the image-embedded loader', 
     assert.ok(events.some((e) => e.kind === 'progress'), 'no progress reached the page');
     const last = events.filter((e) => e.kind === 'progress').at(-1);
     assert.ok(last.payload.percent > 0);
+
+    // Every kept USB transfer reaches the page with the three diagnostic
+    // fields, and a WRITE_LBA exchange arrives as a whole cbw/data/csw triple.
+    const traces = events.filter((e) => e.kind === 'trace').map((e) => e.payload);
+    assert.ok(traces.length > 0, 'no transfer trace reached the page');
+    assert.equal(res.trace.transfersKept, traces.length, 'trace stats disagree with the events sent');
+    assert.ok(res.trace.exchangesSeen >= res.trace.exchangesKept);
+    for (const t of traces) {
+      assert.ok(['cbw', 'data', 'csw', ''].includes(t.stage ?? ''), `unexpected stage ${t.stage}`);
+      assert.equal(typeof t.length, 'number');
+      assert.equal(typeof t.durationMs, 'number');
+      assert.ok(t.durationMs >= 0);
+    }
+    const stages = traces.map((t) => t.stage);
+    const cbw = stages.filter((s) => s === 'cbw').length;
+    const csw = stages.filter((s) => s === 'csw').length;
+    assert.ok(cbw > 0, 'no cbw stage in the trace');
+    assert.equal(cbw, csw, 'a sampled exchange lost its csw');
+    assert.ok(stages.includes('data'), 'no data stage in the trace');
+    const writeData = traces.filter((t) => t.opName === 'RKU_WriteLBA' && t.stage === 'data');
+    assert.ok(writeData.length > 0, 'no WRITE_LBA data stage in the trace');
+    assert.ok(
+      writeData.every((t) => t.length <= 128 * 512),
+      'the default path must keep the 128-sector (64 KiB) WRITE_LBA ceiling',
+    );
+    // Default path: no probe, so the report carries no TransferLimit at all.
+    assert.equal(res.run.transferLimit, undefined, 'the probe must stay off by default');
+  });
+
+  await t.test('the WRITE_LBA limit probe is explicit and reports what it adopted', async () => {
+    const api = await bootCore();
+    const demo = await demoImage(api);
+    const events = [];
+    const res = JSON.parse(
+      await api.ufRun(
+        demo.source,
+        { mock: true, eraseTail: 'none', chunkSize: 1 << 20, probeTransferLimit: true },
+        (kind, payload) => events.push({ kind, payload: JSON.parse(payload) }),
+      ),
+    );
+    assert.equal(res.ok, true, res.error);
+    const limit = res.run.transferLimit;
+    assert.ok(limit, 'an enabled probe must record its outcome');
+    assert.equal(limit.initialSectors, 128);
+    assert.equal(limit.fallback, false);
+    assert.ok(limit.attempts.length > 0, 'the probe recorded no attempt');
+    assert.equal(limit.attempts[0].sectors, 1024);
+    assert.equal(limit.attempts[0].ok, true);
+    assert.equal(limit.selectedSectors, 1024);
+
+    // The adopted limit shows up on the wire: a 1024-sector (512 KiB)
+    // WRITE_LBA data stage is in the trace.
+    const adopted = events
+      .filter((e) => e.kind === 'trace')
+      .map((e) => e.payload)
+      .find((t) => t.opName === 'RKU_WriteLBA' && t.stage === 'data' && t.length === 1024 * 512);
+    assert.ok(adopted, 'no 1024-sector WRITE_LBA data stage reached the page');
+    assert.ok(adopted.durationMs >= 0);
+  });
+
+  await t.test('an explicit probeLba is honoured and an out-of-range one is refused', async () => {
+    const api = await bootCore();
+    const demo = await demoImage(api);
+    const ok = JSON.parse(
+      await api.ufRun(demo.source, { mock: true, eraseTail: 'none', chunkSize: 1 << 20, probeTransferLimit: true, probeLba: 0x4000 }),
+    );
+    assert.equal(ok.ok, true, ok.error);
+    assert.equal(ok.run.transferLimit.lba, 0x4000);
+
+    await assert.rejects(
+      () => api.ufRun(demo.source, { mock: true, eraseTail: 'none', probeTransferLimit: true, probeLba: 0x100000000 }),
+      /probeLba/,
+    );
   });
 
   await t.test('without a bound bridge a real run refuses before opening anything', async () => {
