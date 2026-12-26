@@ -69,6 +69,7 @@ function fakeDevice({ vendorId = ROCKCHIP_VENDOR_ID, productId = 0x350b, submino
     async transferOut(endpoint, data) {
       device.calls.push(['transferOut', endpoint, data.byteLength]);
       if (device.stall) throw new Error("Failed to execute 'transferOut' on 'USBDevice': A transfer error has occurred.");
+      if (device.halted) throw new Error("Failed to execute 'transferOut' on 'USBDevice': A transfer error has occurred.");
       return { status: 'ok', bytesWritten: data.byteLength };
     },
     async transferIn(endpoint, length) {
@@ -88,6 +89,7 @@ function fakeDevice({ vendorId = ROCKCHIP_VENDOR_ID, productId = 0x350b, submino
     async clearHalt(direction, endpoint) {
       device.calls.push(['clearHalt', direction, endpoint]);
       if (device.clearHaltError) throw new Error('clearHalt refused');
+      if (direction === 'out' && endpoint === 2) device.halted = false;
     },
     async reset() {
       device.calls.push(['reset']);
@@ -296,6 +298,20 @@ test('open clears both bulk endpoints and tolerates a refusing device', async ()
   const [raw3] = await host3.list();
   await host3.open(1, raw3.handle);
   assert.equal(bare.opened, true);
+});
+
+test('a loader whose OUT endpoint was left halted transfers again after open clears the halt', async () => {
+  // The SIL-1383 field failure: after a cancelled re-enumeration and a failed
+  // transfer, open/claim succeed but the very first CBW fails with
+  // "A transfer error has occurred" because the endpoint is still halted.
+  const device = fakeDevice({ serialNumber: 'rockchip', productName: 'USB-MSC' });
+  device.halted = true;
+  const host = createWebUSBHost(fakeUsb([device]));
+  const [raw] = await host.list();
+  await host.open(1, raw.handle);
+  assert.equal(device.halted, false, 'open must clear the halted OUT endpoint');
+  const out = await host.bulkOut(1, raw.bulkOut, new Uint8Array(31));
+  assert.equal(out.bytesWritten, 31);
 });
 
 test('a failed claim releases the device it half-opened', async () => {
