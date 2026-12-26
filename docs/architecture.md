@@ -104,7 +104,6 @@ tools/zip-writer.mjs        测试/示例用的最小 zip 写入器（支持 ZIP
 tools/make-sample.mjs       生成 web/samples/ 的测试样张镜像与 zip（不参与页面）
 tools/make-icons.mjs        生成 PWA PNG 图标（无图像依赖）
 tools/demo-image/           把 imageplan.DemoImage 写成文件（供 sample 任务使用）
-.github/workflows/pages.yml 构建 web/ 并部署到 GitHub Pages
 docs/README.md              文档索引
 docs/quickstart.md          用户上手：安装、进刷写模式、刷写、救砖、日志导出
 docs/usage-web.md           页面使用：真实设备、离线、驱动与授权
@@ -122,8 +121,8 @@ docs/pwa-offline.md         安装、离线验证、zip 直读与日志导出
 docs/m4b-ui.md              页面结构：下载/校验/设备/写入、CORS 与 2 分钟规则
 ```
 
-> 注：部署由 `.github/workflows/pages.yml` 在 `main` 推送后完成，详见
-> [development.md](development.md#ci-与部署)。
+> 注：页面只在本地用 `pixi run dev` 构建验证，不发布到 GitHub Pages，详见
+> [development.md](development.md#ci-与本地验证)。
 
 ## M0 只读探针（`/probe/`）
 

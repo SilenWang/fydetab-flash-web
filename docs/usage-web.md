@@ -60,8 +60,8 @@ USB transfer trace**：每条一行（如 `bulk-out RKU_WriteLBA/data 65536 B 4.
 
 验证方案 2（把 `WRITE_LBA` 放宽到 256 / 512 / 1024 扇区）：
 
-1. 用浏览器标签页打开
-   `https://silenwang.github.io/fydetab-flash-web/app/?probe=1`（可加 `&probeLba=0x4000` 固定探测
+1. 本地启动 `pixi run dev`，用浏览器标签页打开
+   `http://localhost:5174/app/?probe=1`（可加 `&probeLba=0x4000` 固定探测
    用的安全 LBA；不加则由内核挑第一个够大的 item，写完后会被正常写入覆盖）。安装版 PWA 的启动
    地址不带参数，验证时用标签页打开这个地址即可。
 2. 照常选镜像、授权设备、开始刷写。日志会先写 `WRITE_LBA 上限探测：开启/关闭`，结束后写
