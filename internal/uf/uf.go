@@ -13,6 +13,9 @@ package uf
 
 import (
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/SilenWang/fydetab-flash-web/internal/rockusb"
@@ -160,6 +163,20 @@ type Options struct {
 	// Readback verification outside this window is skipped with a warning;
 	// zero means DefaultReadLimitSectors.
 	ReadLimitSectors uint64
+	// TransferSectors is the per-transfer ceiling for READ_LBA and WRITE_LBA in
+	// sectors. Zero keeps the upstream default MaxTransferSectors (128 sectors,
+	// 64 KiB). Values above the CBW usLength ceiling are clamped with a
+	// warning instead of silently wrapping.
+	TransferSectors int
+	// ProbeTransferLimit explicitly enables the safe-area WRITE_LBA size
+	// probe: it tries 1024/512/256 sectors (CSW success and byte-for-byte
+	// read-back), adopts the largest accepted size, and keeps the 128-sector
+	// default when none is accepted. False leaves the write path unchanged.
+	ProbeTransferLimit bool
+	// ProbeLBA is the safe LBA used by the probe. Zero derives it from the
+	// first non-skipped item large enough to hold the largest probe candidate
+	// (1024 sectors).
+	ProbeLBA uint32
 	// IDB overrides the IDB byte model. nil means NewRK28RC4Model().
 	IDB IDBModel
 	// RewriteIDB forces a rebuild of the IDB at LBA 64 even when the device
@@ -189,6 +206,13 @@ type Options struct {
 // Writes are not affected (SIL-515).
 const DefaultReadLimitSectors uint64 = 0x10000
 
+// Environment variables that turn the WRITE_LBA limit probe on without a CLI
+// flag; Options.ProbeTransferLimit/ProbeLBA take precedence when set directly.
+const (
+	EnvProbeTransferLimit = "UF_PROBE_TRANSFER_LIMIT"
+	EnvProbeLBA           = "UF_PROBE_LBA"
+)
+
 // normalize fills defaults and clamps the knobs, returning the warnings it had
 // to make visible.
 func (o Options) normalize() (Options, []string) {
@@ -201,6 +225,37 @@ func (o Options) normalize() (Options, []string) {
 	}
 	if o.Retries < 0 {
 		o.Retries = 0
+	}
+	switch {
+	case o.TransferSectors == 0:
+		o.TransferSectors = MaxTransferSectors
+	case o.TransferSectors < 1 || o.TransferSectors > MaxCBWTransferSectors:
+		requested := o.TransferSectors
+		if requested < 1 {
+			o.TransferSectors = 1
+		} else {
+			o.TransferSectors = MaxCBWTransferSectors
+		}
+		warnings = append(warnings, fmt.Sprintf("transfer limit %d sectors is outside 1..%d; using %d",
+			requested, MaxCBWTransferSectors, o.TransferSectors))
+	}
+	if v := strings.TrimSpace(os.Getenv(EnvProbeTransferLimit)); v != "" {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			o.ProbeTransferLimit = true
+		case "0", "false", "no", "off":
+		default:
+			warnings = append(warnings, fmt.Sprintf("%s=%q is not a boolean; probe stays %t",
+				EnvProbeTransferLimit, v, o.ProbeTransferLimit))
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv(EnvProbeLBA)); v != "" {
+		lba, err := strconv.ParseUint(v, 0, 32)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s=%q is not a 32-bit LBA: %v", EnvProbeLBA, v, err))
+		} else {
+			o.ProbeLBA = uint32(lba)
+		}
 	}
 	switch {
 	case o.ChunkSize == 0:

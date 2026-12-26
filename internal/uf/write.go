@@ -1,10 +1,12 @@
 package uf
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/SilenWang/fydetab-flash-web/internal/rockusb"
@@ -57,7 +59,16 @@ const (
 	SectorSize = 512
 	// MaxTransferSectors is upstream's DEFAULT_RW_LBA: one WRITE_LBA data
 	// stage carries at most 128 sectors (64 KiB). Larger writes are split.
+	// It stays the default; Options.TransferSectors can raise the per-writer
+	// ceiling up to MaxCBWTransferSectors.
 	MaxTransferSectors = 128
+	// MaxCBWTransferSectors is the protocol ceiling for one READ_LBA or
+	// WRITE_LBA exchange: CBW usLength is a 16-bit field. At SectorSize 512
+	// the largest transfer length (65535*512 = 33,553,920 B) still fits the
+	// CBW's 32-bit transfer-length field, so this is the only cap needed.
+	MaxCBWTransferSectors = 0xFFFF
+	// probeMaxTransferSectors is the largest size the probe tries.
+	probeMaxTransferSectors = 1024
 	// MaxEraseSectors mirrors erase_partition in main.cpp: 1024*32 sectors
 	// (16 MiB) per ERASE_LBA command.
 	MaxEraseSectors = 1024 * 32
@@ -70,7 +81,9 @@ const (
 	methodImage byte = 0
 )
 
-// EncodeCommandCBW renders the 31-byte CBW for one write-path command.
+// EncodeCommandCBW renders the 31-byte CBW for one write-path command using
+// the upstream default transfer limit (MaxTransferSectors). The writer uses
+// encodeCommandCBW with its configured per-writer limit.
 //
 // The layout follows RKComm.h's packed CBW and InitializeCBW():
 //
@@ -89,6 +102,19 @@ const (
 // ERASE_LBA carries dwAddress/usLength but no data stage, so its transfer
 // length stays zero.
 func EncodeCommandCBW(tag uint32, op Op, lba uint32, sectors uint16, dataLength uint32, subCode byte) ([]byte, error) {
+	return encodeCommandCBW(tag, op, lba, sectors, dataLength, subCode, MaxTransferSectors)
+}
+
+// encodeCommandCBW is EncodeCommandCBW with an explicit per-caller transfer
+// ceiling. maxSectors is clamped to the CBW's 16-bit usLength range so a large
+// configured value can never wrap or silently truncate a transfer.
+func encodeCommandCBW(tag uint32, op Op, lba uint32, sectors uint16, dataLength uint32, subCode byte, maxSectors int) ([]byte, error) {
+	if maxSectors <= 0 {
+		maxSectors = MaxTransferSectors
+	}
+	if maxSectors > MaxCBWTransferSectors {
+		maxSectors = MaxCBWTransferSectors
+	}
 	b := make([]byte, rockusb.CBWLength)
 	binary.LittleEndian.PutUint32(b[0:4], rockusb.CBWSignature)
 	binary.LittleEndian.PutUint32(b[4:8], tag)
@@ -99,11 +125,11 @@ func EncodeCommandCBW(tag uint32, op Op, lba uint32, sectors uint16, dataLength 
 		if sectors == 0 {
 			return nil, fmt.Errorf("uf: READ_LBA needs at least one sector")
 		}
-		if sectors > MaxTransferSectors {
-			return nil, fmt.Errorf("uf: READ_LBA of %d sectors exceeds the %d-sector transfer limit", sectors, MaxTransferSectors)
+		if int(sectors) > maxSectors {
+			return nil, fmt.Errorf("uf: READ_LBA of %d sectors exceeds the %d-sector transfer limit", sectors, maxSectors)
 		}
-		if int64(dataLength) != int64(sectors)*SectorSize {
-			return nil, fmt.Errorf("uf: READ_LBA data length %d does not match %d sectors", dataLength, sectors)
+		if err := validateTransferLength("READ_LBA", sectors, dataLength); err != nil {
+			return nil, err
 		}
 		b[12] = rockusb.DirectionIn
 		b[14] = 0x0a
@@ -113,11 +139,11 @@ func EncodeCommandCBW(tag uint32, op Op, lba uint32, sectors uint16, dataLength 
 		if sectors == 0 {
 			return nil, fmt.Errorf("uf: WRITE_LBA needs at least one sector")
 		}
-		if int64(dataLength) != int64(sectors)*SectorSize {
-			return nil, fmt.Errorf("uf: WRITE_LBA data length %d does not match %d sectors", dataLength, sectors)
+		if err := validateTransferLength("WRITE_LBA", sectors, dataLength); err != nil {
+			return nil, err
 		}
-		if sectors > MaxTransferSectors {
-			return nil, fmt.Errorf("uf: WRITE_LBA of %d sectors exceeds the %d-sector transfer limit", sectors, MaxTransferSectors)
+		if int(sectors) > maxSectors {
+			return nil, fmt.Errorf("uf: WRITE_LBA of %d sectors exceeds the %d-sector transfer limit", sectors, maxSectors)
 		}
 		b[14] = 0x0a
 		b[16] = subCode // RWMETHOD_IMAGE
@@ -148,6 +174,21 @@ func EncodeCommandCBW(tag uint32, op Op, lba uint32, sectors uint16, dataLength 
 	binary.BigEndian.PutUint16(b[22:24], sectors)
 	b[15] = byte(op) // cbwcb.ucOperCode
 	return b, nil
+}
+
+// validateTransferLength enforces the two CBW fields a read/write command
+// fills: dataLength must equal sectors*SectorSize, and that product must fit
+// the 32-bit transfer-length field. The sector count itself is already a
+// uint16, so it cannot exceed usLength.
+func validateTransferLength(name string, sectors uint16, dataLength uint32) error {
+	length := uint64(sectors) * SectorSize
+	if length > math.MaxUint32 {
+		return fmt.Errorf("uf: %s of %d sectors exceeds the 32-bit CBW transfer length", name, sectors)
+	}
+	if uint64(dataLength) != length {
+		return fmt.Errorf("uf: %s data length %d does not match %d sectors", name, dataLength, sectors)
+	}
+	return nil
 }
 
 // Error is a write-path failure that carries the rkdeveloptool code plus the
@@ -241,13 +282,14 @@ func (t *tracer) record(tr rockusb.Transfer) {
 // deadline and a timeout-only retry policy. It is the write counterpart of
 // rockusb.Session, which deliberately refuses to send these opcodes.
 type writer struct {
-	transport rockusb.Transport
-	link      rockusb.Link
-	timeout   time.Duration
-	retries   int
-	tracer    *tracer
-	now       func() time.Time
-	tag       uint32
+	transport  rockusb.Transport
+	link       rockusb.Link
+	timeout    time.Duration
+	retries    int
+	maxSectors int
+	tracer     *tracer
+	now        func() time.Time
+	tag        uint32
 }
 
 func newWriter(t rockusb.Transport, link rockusb.Link, opts Options, tr *tracer) *writer {
@@ -255,14 +297,36 @@ func newWriter(t rockusb.Transport, link rockusb.Link, opts Options, tr *tracer)
 	if now == nil {
 		now = time.Now
 	}
+	maxSectors := opts.TransferSectors
+	if maxSectors <= 0 {
+		maxSectors = MaxTransferSectors
+	}
+	if maxSectors > MaxCBWTransferSectors {
+		maxSectors = MaxCBWTransferSectors
+	}
 	return &writer{
-		transport: t,
-		link:      link,
-		timeout:   opts.Timeout,
-		retries:   opts.Retries,
-		tracer:    tr,
-		now:       now,
-		tag:       0x52534B00, // "RSK" + counter, same base as the read session
+		transport:  t,
+		link:       link,
+		timeout:    opts.Timeout,
+		retries:    opts.Retries,
+		maxSectors: maxSectors,
+		tracer:     tr,
+		now:        now,
+		tag:        0x52534B00, // "RSK" + counter, same base as the read session
+	}
+}
+
+// limitSectors is the effective per-transfer sector ceiling. It is always in
+// 1..MaxCBWTransferSectors so the uint16 conversion at the CBW boundary cannot
+// wrap a large configured value.
+func (w *writer) limitSectors() int {
+	switch {
+	case w.maxSectors <= 0:
+		return MaxTransferSectors
+	case w.maxSectors > MaxCBWTransferSectors:
+		return MaxCBWTransferSectors
+	default:
+		return w.maxSectors
 	}
 }
 
@@ -272,7 +336,8 @@ func (w *writer) nextTag() uint32 {
 }
 
 // WriteLBAs writes data at lba. data must be a whole number of sectors and is
-// split into WRITE_LBA exchanges of at most MaxTransferSectors sectors.
+// split into WRITE_LBA exchanges of at most the writer's sector limit
+// (MaxTransferSectors unless Options.TransferSectors raised it).
 func (w *writer) WriteLBAs(ctx context.Context, lba uint32, data []byte) error {
 	if len(data) == 0 {
 		return nil
@@ -284,9 +349,10 @@ func (w *writer) WriteLBAs(ctx context.Context, lba uint32, data []byte) error {
 		return fmt.Errorf("uf: write at LBA 0x%x of %d sectors runs past the 32-bit LBA space", lba, len(data)/SectorSize)
 	}
 
+	limit := w.limitSectors()
 	for off := 0; off < len(data); {
 		n := len(data) - off
-		if max := MaxTransferSectors * SectorSize; n > max {
+		if max := limit * SectorSize; n > max {
 			n = max
 		}
 		sectors := uint16(n / SectorSize)
@@ -319,9 +385,9 @@ func (w *writer) EraseLBAs(ctx context.Context, lba uint32, sectors uint64) erro
 	return nil
 }
 
-// ReadLBAs reads flash sectors with READ_LBA, split into MaxTransferSectors
-// commands. The runner uses it to identify the IDB already on the device
-// before deciding whether to overwrite it.
+// ReadLBAs reads flash sectors with READ_LBA, split into the writer's sector
+// limit (MaxTransferSectors by default). The runner uses it to identify the IDB
+// already on the device before deciding whether to overwrite it.
 func (w *writer) ReadLBAs(ctx context.Context, lba uint32, sectors int) ([]byte, error) {
 	if sectors <= 0 {
 		return nil, fmt.Errorf("uf: read of %d sectors is empty", sectors)
@@ -329,11 +395,12 @@ func (w *writer) ReadLBAs(ctx context.Context, lba uint32, sectors int) ([]byte,
 	if end := uint64(lba) + uint64(sectors); end > uint64(MaxLBA)+1 {
 		return nil, fmt.Errorf("uf: read at LBA 0x%x of %d sectors runs past the 32-bit LBA space", lba, sectors)
 	}
+	limit := w.limitSectors()
 	var out []byte
 	for done := 0; done < sectors; {
 		n := sectors - done
-		if n > MaxTransferSectors {
-			n = MaxTransferSectors
+		if n > limit {
+			n = limit
 		}
 		data, err := w.readChunk(ctx, lba+uint32(done), uint16(n))
 		if err != nil {
@@ -343,6 +410,71 @@ func (w *writer) ReadLBAs(ctx context.Context, lba uint32, sectors int) ([]byte,
 		done += n
 	}
 	return out, nil
+}
+
+// probeTransferCandidates is the descending probe order: one accepted size is
+// adopted immediately, and only a rejection makes the next smaller candidate
+// worth trying. A read-back mismatch is a data-integrity failure, not a size
+// rejection, so it stops the probe and restores the safe default.
+var probeTransferCandidates = []int{probeMaxTransferSectors, 512, 256}
+
+// probeTransferLimit tries each candidate on lba with a deterministic pattern,
+// requiring both a successful CSW and a byte-for-byte read-back. It returns the
+// adopted limit and every attempt it made. On rejection it keeps looking for a
+// smaller accepted size; when no candidate is accepted, on cancellation, or on
+// a read-back mismatch, the writer is reset to MaxTransferSectors (128) so a
+// failed probe can never leak into later writes.
+func (w *writer) probeTransferLimit(ctx context.Context, lba uint32, candidates []int) (int, []TransferLimitAttempt, error) {
+	if len(candidates) == 0 {
+		candidates = probeTransferCandidates
+	}
+	attempts := make([]TransferLimitAttempt, 0, len(candidates))
+	reset := func() { w.maxSectors = MaxTransferSectors }
+	for _, sectors := range candidates {
+		if sectors < 1 || sectors > MaxCBWTransferSectors {
+			attempts = append(attempts, TransferLimitAttempt{Sectors: sectors,
+				Detail: fmt.Sprintf("outside the 1..%d sector protocol range", MaxCBWTransferSectors)})
+			continue
+		}
+		w.maxSectors = sectors
+		pattern := probePattern(sectors)
+		if err := w.WriteLBAs(ctx, lba, pattern); err != nil {
+			reset()
+			attempts = append(attempts, TransferLimitAttempt{Sectors: sectors, Detail: err.Error()})
+			if isCancelled(err) || CodeOf(err) == ErrCancelled {
+				return MaxTransferSectors, attempts, err
+			}
+			continue
+		}
+		got, err := w.ReadLBAs(ctx, lba, sectors)
+		if err != nil {
+			reset()
+			attempts = append(attempts, TransferLimitAttempt{Sectors: sectors, Detail: "read-back: " + err.Error()})
+			if isCancelled(err) || CodeOf(err) == ErrCancelled {
+				return MaxTransferSectors, attempts, err
+			}
+			continue
+		}
+		if !bytes.Equal(got, pattern) {
+			reset()
+			attempts = append(attempts, TransferLimitAttempt{Sectors: sectors, Detail: "read-back mismatch"})
+			return MaxTransferSectors, attempts, nil
+		}
+		attempts = append(attempts, TransferLimitAttempt{Sectors: sectors, OK: true})
+		return sectors, attempts, nil
+	}
+	reset()
+	return MaxTransferSectors, attempts, nil
+}
+
+// probePattern is the deterministic payload the probe writes and reads back. It
+// avoids 0xFF so a read-back of erased flash cannot accidentally match.
+func probePattern(sectors int) []byte {
+	data := make([]byte, sectors*SectorSize)
+	for i := range data {
+		data[i] = byte((i*7 + 3) % 251)
+	}
+	return data
 }
 
 // readChunk runs one READ_LBA exchange, retrying only timeouts.
@@ -370,7 +502,7 @@ func (w *writer) readExchange(ctx context.Context, lba uint32, sectors uint16, a
 		return nil, w.errFor(OpReadLBA, "cancel", lba, sectors, attempt, err)
 	}
 	length := int(sectors) * SectorSize
-	cbw, err := EncodeCommandCBW(w.nextTag(), OpReadLBA, lba, sectors, uint32(length), methodImage)
+	cbw, err := encodeCommandCBW(w.nextTag(), OpReadLBA, lba, sectors, uint32(length), methodImage, w.limitSectors())
 	if err != nil {
 		return nil, &Error{Code: rockusb.ErrDeviceNotSupport, CodeName: rockusb.ErrDeviceNotSupport.String(),
 			Op: OpReadLBA, OpName: OpReadLBA.Name(), Stage: "encode", LBA: lba, Sectors: int(sectors),
@@ -440,7 +572,7 @@ func (w *writer) exchange(ctx context.Context, op Op, lba uint32, sectors uint16
 	if op == OpDeviceReset {
 		subCode = ResetSubcodeNone
 	}
-	cbw, err := EncodeCommandCBW(w.nextTag(), op, lba, sectors, uint32(len(payload)), subCode)
+	cbw, err := encodeCommandCBW(w.nextTag(), op, lba, sectors, uint32(len(payload)), subCode, w.limitSectors())
 	if err != nil {
 		return &Error{Code: rockusb.ErrDeviceNotSupport, CodeName: rockusb.ErrDeviceNotSupport.String(),
 			Op: op, OpName: op.Name(), Stage: "encode", LBA: lba, Sectors: int(sectors), Attempt: attempt,
