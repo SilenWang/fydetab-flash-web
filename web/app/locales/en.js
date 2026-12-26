@@ -200,6 +200,14 @@ export default {
   'write.step.cable': 'Try another cable or USB port; if it still fails, export the log.',
   'write.title.running': 'Flashing…',
   'write.title.done': 'Flashing done',
+  'write.probeOff': 'WRITE_LBA limit probe: off (default 128 sectors)',
+  'write.probeOn': 'WRITE_LBA limit probe: on (safe LBA {lba})',
+  'write.probeOnAuto': 'WRITE_LBA limit probe: on (safe LBA chosen from the plan)',
+  'write.probeLbaInvalid': 'Ignoring invalid probeLba parameter ({value}); the safe LBA is chosen automatically',
+  'write.transferLimit': 'WRITE_LBA transfer limit: {selected} sectors (LBA 0x{lba}, initial {initial})',
+  'write.transferLimitFallback': ', probe rejected, fell back to the default',
+  'write.probeAttempts': 'Probe record: {attempts}',
+  'write.traceSampled': 'Transfer trace: kept {kept} of {seen} exchanges ({transfers} transfers); the rest was sampled out',
 
   // ----------------------------------------------------------- wake lock
   'wake.toggle': 'Keep the screen awake while flashing',

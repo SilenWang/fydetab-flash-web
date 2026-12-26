@@ -94,6 +94,17 @@ test('the NDJSON export parses back, header first', () => {
   assert.match(records[1].ts, /^2026-10-25T/);
 });
 
+test('the NDJSON export keeps an entry meta, so a transfer line carries stage/length/durationMs', () => {
+  const store = createLogStore({ now: fixedClock() });
+  store.debug('usb', 'bulk-out RKU_WriteLBA/data 65536 B 4.8 ms', {
+    stage: 'data',
+    length: 65536,
+    durationMs: 4.8,
+  });
+  const records = store.toNdjson().trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(records[1].meta, { stage: 'data', length: 65536, durationMs: 4.8 });
+});
+
 test('a truncated export says what was dropped', () => {
   const store = createLogStore({ limit: 1, now: fixedClock() });
   store.info('app', 'old');

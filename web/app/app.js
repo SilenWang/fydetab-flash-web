@@ -55,7 +55,7 @@ const $ = (id) => document.getElementById(id);
 
 // Displayed in the first log line so a stale browser cache is easy to spot.
 // Must match the service worker cache version in sw.js (checked by pwa.test).
-const APP_VERSION = 'm4b-16';
+const APP_VERSION = 'm4b-17';
 
 // `pixi run dev` serves on a loopback host. A service worker there would keep
 // serving cached static files (cache-first) after the local source changed, so
@@ -65,7 +65,28 @@ const LOCAL_DEV = (() => {
   if (!loc || loc.protocol !== 'http:') return false;
   return loc.hostname === 'localhost' || loc.hostname === '127.0.0.1' || loc.hostname === '[::1]' || loc.hostname === '::1';
 })();
-const FORCE_SW = new URLSearchParams(globalThis.location?.search ?? '').has('sw');
+const QUERY = new URLSearchParams(globalThis.location?.search ?? '');
+const FORCE_SW = QUERY.has('sw');
+
+// 方案 2: the WRITE_LBA size probe is explicit, never the default. Without
+// ?probe=1 the page passes nothing and the core keeps the 128-sector default
+// (default-path behaviour is unchanged). ?probeLba=0x1000 pins the scratch LBA
+// the probe writes to; without it the core picks the first planned item that
+// can hold the largest candidate.
+const PROBE = parseProbeQuery(QUERY);
+
+function parseProbeQuery(query) {
+  const raw = String(query.get('probe') ?? '').trim().toLowerCase();
+  const enabled = raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+  const lbaRaw = String(query.get('probeLba') ?? '').trim();
+  if (!lbaRaw) return { enabled, lba: 0, invalidLba: '' };
+  // Accept 0x-prefixed hex as well as decimal; anything else is reported in the
+  // log and dropped instead of silently probing the wrong block.
+  if (!/^(0x[0-9a-f]+|\d+)$/i.test(lbaRaw)) return { enabled, lba: 0, invalidLba: lbaRaw };
+  const lba = Number.parseInt(lbaRaw, /^0x/i.test(lbaRaw) ? 16 : 10);
+  if (!Number.isInteger(lba) || lba < 0 || lba > 0xffffffff) return { enabled, lba: 0, invalidLba: lbaRaw };
+  return { enabled, lba, invalidLba: '' };
+}
 
 const ui = {
   banner: $('banner'),
@@ -209,6 +230,9 @@ const state = {
   ufRunning: false,
   ufProgress: 0,
   writeDone: false,
+  // The WRITE_LBA probe outcome of the last run (Report.TransferLimit); nil
+  // when the probe was off, so the exported NDJSON shows which path ran.
+  transferLimit: null,
   write: { startedAt: 0, phase: '', speed: 0, lastPercent: 0 },
   wake: { status: WAKE_STATUS.IDLE, enabled: true, supported: true, active: false, reason: '' },
   wakeLogged: null,
@@ -346,12 +370,41 @@ function exportLog() {
     imageSource: state.imageMeta.source,
     verification: { status: state.verification.status, level: state.verification.level, summary: state.verification.summary },
     plan: state.plan ? { ok: state.plan.ok, facts: state.plan.facts ?? null, error: state.plan.error ?? null } : null,
+    probe: { enabled: PROBE.enabled, lba: PROBE.lba || null },
+    transferLimit: state.transferLimit ?? null,
     device: state.deviceState
       ? { mode: state.deviceState.mode, current: state.deviceState.current, selected: state.selectedKey }
       : null,
   });
   downloadBlob(`fydetab-flash-${stamp()}.ndjson`, text, 'application/x-ndjson');
   log.info('log', t('log.exported', { count: log.size }));
+}
+
+// One USB transfer line in the log panel and its machine-readable twin in the
+// exported NDJSON. `stage` (cbw/data/csw), `length` and `durationMs` are the
+// three fields the write-path diagnosis reads: they separate a slow payload
+// from slow per-exchange latency.
+function transferLine(t) {
+  return `${t.kind ?? ''} ${t.opName || ''}${t.stage ? `/${t.stage}` : ''} ${t.length ?? 0} B ${t.durationMs ?? 0} ms`;
+}
+
+function transferMeta(t) {
+  const meta = {
+    seq: t.seq,
+    kind: t.kind ?? null,
+    opName: t.opName || null,
+    stage: t.stage ?? null,
+    length: t.length ?? 0,
+    durationMs: t.durationMs ?? 0,
+    status: t.status ?? 'ok',
+  };
+  if (t.attempt > 1) meta.attempt = t.attempt;
+  if (t.note) meta.note = t.note;
+  return meta;
+}
+
+function logTransfer(t) {
+  log.debug('usb', transferLine(t), transferMeta(t));
 }
 
 // ---------------------------------------------------------------------------
@@ -1545,7 +1598,7 @@ async function startWrite() {
   }
   const payload = imagePayload();
   if (!payload) return;
-  const opts = { ...planOptions(), deviceHandle: currentHandle() };
+  const opts = { ...planOptions(), deviceHandle: currentHandle(), ...probeRunOptions() };
   // Ask for the screen wake lock before the write starts. It never throws and
   // never gates the write: refusal or a missing API only updates the status
   // line under the progress panel.
@@ -1553,6 +1606,7 @@ async function startWrite() {
   state.ufRunning = true;
   state.ufProgress = 0;
   state.writeDone = false;
+  state.transferLimit = null;
   state.write = { startedAt: performance.now(), phase: '', speed: 0, lastPercent: 0 };
   clearWriteFailure();
   ui.writeProgress.hidden = false;
@@ -1568,6 +1622,8 @@ async function startWrite() {
       verification: state.verification.summary,
     }),
   );
+  if (PROBE.invalidLba) log.warn('write', t('write.probeLbaInvalid', { value: PROBE.invalidLba }));
+  log.info('write', probeLogLine());
   try {
     await request({ type: 'uf-run', ...payload, opts });
   } catch (err) {
@@ -1591,6 +1647,22 @@ function currentHandle() {
   return current?.handle ?? '';
 }
 
+// probeRunOptions is the only place the page turns 方案 2 on: with no
+// ?probe=1 it returns {} so the run options — and the core's 128-sector
+// default — stay exactly as before.
+function probeRunOptions() {
+  if (!PROBE.enabled) return {};
+  const opts = { probeTransferLimit: true };
+  if (PROBE.lba > 0) opts.probeLba = PROBE.lba;
+  return opts;
+}
+
+function probeLogLine() {
+  if (!PROBE.enabled) return t('write.probeOff');
+  if (PROBE.lba > 0) return t('write.probeOn', { lba: `0x${PROBE.lba.toString(16)}` });
+  return t('write.probeOnAuto');
+}
+
 function renderUfEvent(msg) {
   const payload = msg.payload ?? {};
   if (msg.kind === 'event') {
@@ -1599,6 +1671,8 @@ function renderUfEvent(msg) {
   } else if (msg.kind === 'progress') {
     state.ufProgress = payload.percent ?? 0;
     renderWriteProgress(payload);
+  } else if (msg.kind === 'trace') {
+    logTransfer(payload);
   }
 }
 
@@ -1628,6 +1702,21 @@ function renderUfResult(result) {
   // screen sleep again.
   wakeLock.release();
   const run = result.run;
+  // Both are worth having even on a failed run: the probe outcome says which
+  // WRITE_LBA size was adopted, and the trace summary says how much of the
+  // transfer trace the log actually holds.
+  state.transferLimit = run?.transferLimit ?? null;
+  if (result.trace) {
+    log.info(
+      'write',
+      t('write.traceSampled', {
+        kept: result.trace.exchangesKept ?? 0,
+        seen: result.trace.exchangesSeen ?? 0,
+        transfers: result.trace.transfersKept ?? 0,
+      }),
+    );
+  }
+  if (run?.transferLimit) logTransferLimit(run.transferLimit);
   if (!result.ok || !run) {
     const message = result.error || t('write.failed');
     log.error('write', message);
@@ -1665,6 +1754,26 @@ function renderUfResult(result) {
   updateButtons();
   renderChecklist();
   runLine('ld');
+}
+
+// logTransferLimit records how the WRITE_LBA size was chosen when 方案 2 ran:
+// the adopted sectors, the scratch LBA, and every probe attempt (✓/✗).
+function logTransferLimit(tl) {
+  const fallback = tl.fallback ? t('write.transferLimitFallback') : '';
+  log.info(
+    'write',
+    `${t('write.transferLimit', {
+      selected: tl.selectedSectors,
+      initial: tl.initialSectors,
+      lba: Number(tl.lba ?? 0).toString(16),
+    })}${fallback}`,
+  );
+  if (tl.attempts?.length) {
+    log.debug(
+      'write',
+      t('write.probeAttempts', { attempts: tl.attempts.map((a) => `${a.sectors} ${a.ok ? '✓' : '✗'}`).join(' · ') }),
+    );
+  }
 }
 
 function renderRunFailure(error) {
@@ -1834,9 +1943,7 @@ function renderResult(result) {
     if (result.state.awaitingReenumeration) markReconnect('db');
   }
   if (result.transfers?.length) {
-    for (const t of result.transfers) {
-      log.debug('usb', `${t.kind} ${t.opName || ''}${t.stage ? `/${t.stage}` : ''} ${t.length} B ${t.durationMs} ms`);
-    }
+    for (const t of result.transfers) logTransfer(t);
   }
   state.errors = [];
   renderChecklist();

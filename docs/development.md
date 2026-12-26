@@ -81,7 +81,7 @@ pixi run test
 `/<repo>/`）：`https://silenwang.github.io/fydetab-flash-web/app/`。
 仓库里的 `main` 只有经过这次 Pages 构建才算真正上线；本地 `pixi run dev` 或旧的静态副本不会自动更新。
 
-Service Worker 缓存版本在 `web/app/sw.js` 的 `VERSION`（当前 `m4b-16`），与 `web/app/app.js` 的
+Service Worker 缓存版本在 `web/app/sw.js` 的 `VERSION`（当前 `m4b-17`），与 `web/app/app.js` 的
 `APP_VERSION` 必须一致（`pwa.test.mjs` 检查）。每次发布页面资源有改动时同步递增，旧缓存会在新
 worker `activate` 时清掉。
 

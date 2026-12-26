@@ -186,6 +186,14 @@ export default {
   'write.step.cable': '换一根数据线或换一个 USB 口；仍不行请导出日志。',
   'write.title.running': '刷写中…',
   'write.title.done': '刷写完成',
+  'write.probeOff': 'WRITE_LBA 上限探测：关闭（默认 128 扇区）',
+  'write.probeOn': 'WRITE_LBA 上限探测：开启（安全区 LBA {lba}）',
+  'write.probeOnAuto': 'WRITE_LBA 上限探测：开启（安全区由计划自动选择）',
+  'write.probeLbaInvalid': 'probeLba 参数无效（{value}），已忽略，改用自动安全区',
+  'write.transferLimit': 'WRITE_LBA 传输上限：{selected} 扇区（LBA 0x{lba}，初始 {initial}）',
+  'write.transferLimitFallback': '，未通过探测，已回退默认值',
+  'write.probeAttempts': '探测记录：{attempts}',
+  'write.traceSampled': '传输 trace：保留 {kept} / {seen} 个交换（{transfers} 条传输），其余按步长采样省略',
 
   // 防休眠
   'wake.toggle': '写入时保持屏幕常亮',
