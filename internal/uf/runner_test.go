@@ -97,8 +97,11 @@ func TestRunMaskromBootsThenReenumerates(t *testing.T) {
 	cfg := testSimConfig(plan)
 	cfg.Mode = rockusb.ModeMaskrom
 	conn := NewSimConnector(cfg)
+	opts := testOptions()
+	var events []Event
+	opts.Event = func(ev Event) { events = append(events, ev) }
 
-	rep, err := runPlan(t, plan, layout, conn, testOptions())
+	rep, err := runPlan(t, plan, layout, conn, opts)
 	if err != nil {
 		t.Fatalf("run: %v (report %+v)", err, rep)
 	}
@@ -117,6 +120,44 @@ func TestRunMaskromBootsThenReenumerates(t *testing.T) {
 	}
 	if !conn.Last().ResetSent() {
 		t.Fatal("rd was not issued on the loader instance")
+	}
+
+	// The page gets tagged events for the re-enumeration window: one when the
+	// wait starts (so it can show the re-authorize prompt immediately) and one
+	// when the LOADER is back (so it can clear it).
+	waitAt, doneAt := -1, -1
+	for i, ev := range events {
+		switch ev.Tag {
+		case EventTagReenumWait:
+			if waitAt < 0 {
+				waitAt = i
+			}
+			if ev.Level != "info" || !strings.Contains(ev.Message, "重新枚举") {
+				t.Errorf("reenum-wait event = %+v", ev)
+			}
+		case EventTagReenumDone:
+			if doneAt < 0 {
+				doneAt = i
+			}
+			if ev.Level != "info" || !strings.Contains(ev.Message, "LOADER") {
+				t.Errorf("reenum-done event = %+v", ev)
+			}
+		}
+	}
+	if waitAt < 0 || doneAt < 0 {
+		t.Fatalf("missing re-enumeration tags: wait=%d done=%d events=%+v", waitAt, doneAt, events)
+	}
+	if waitAt >= doneAt {
+		t.Errorf("reenum-wait (index %d) must come before reenum-done (index %d)", waitAt, doneAt)
+	}
+}
+
+func TestPageReenumTimeoutGivesTimeToReauthorize(t *testing.T) {
+	// The browser page has to show the re-authorize prompt and wait for a
+	// click, so its default must be comfortably longer than the CLI's.
+	if PageReenumTimeout < 3*DefaultReenumTimeout {
+		t.Errorf("PageReenumTimeout = %s, want at least 3x DefaultReenumTimeout (%s)",
+			PageReenumTimeout, DefaultReenumTimeout)
 	}
 }
 

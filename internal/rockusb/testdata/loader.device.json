@@ -1,0 +1,67 @@
+{
+  "schema": "fydetab-flash-web/device@1",
+  "collectedAt": "2026-12-26T16:09:41Z",
+  "source": "real hardware report (SIL-1383): Fydetab Duo re-enumerates as USB-MSC after Download Boot",
+  "target": "Fydetab Duo / RK3588 — USB 2207:350b, LOADER after db",
+  "mode": "LOADER",
+  "usbDescriptor": {
+    "vendorId": "0x2207",
+    "productId": "0x350b",
+    "vendorIdDecimal": 8711,
+    "productIdDecimal": 13579,
+    "manufacturerName": "Fuzhou Rockchip Electronics Company",
+    "productName": "USB-MSC",
+    "serialNumber": "rockchip",
+    "bcdUSB": "0x0200",
+    "usbVersion": "2.0.0",
+    "bcdUSBLowBit": 0,
+    "mode": "LOADER",
+    "deviceVersion": "1.0.0",
+    "deviceClass": 0,
+    "deviceSubclass": 0,
+    "deviceProtocol": 0,
+    "configurations": [
+      {
+        "configurationValue": 1,
+        "configurationName": null,
+        "interfaces": [
+          {
+            "interfaceNumber": 0,
+            "alternates": [
+              {
+                "alternateSetting": 0,
+                "interfaceClass": 255,
+                "interfaceSubclass": 6,
+                "interfaceProtocol": 5,
+                "interfaceName": null,
+                "endpoints": [
+                  {
+                    "endpointNumber": 1,
+                    "direction": "in",
+                    "type": "bulk",
+                    "packetSize": 512,
+                    "address": "0x81"
+                  },
+                  {
+                    "endpointNumber": 2,
+                    "direction": "out",
+                    "type": "bulk",
+                    "packetSize": 512,
+                    "address": "0x02"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "link": {
+    "interfaceNumber": 0,
+    "alternateSetting": 0,
+    "interfaceClass": 255,
+    "bulkIn": 1,
+    "bulkOut": 2
+  }
+}

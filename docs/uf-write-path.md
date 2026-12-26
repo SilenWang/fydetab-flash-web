@@ -290,7 +290,8 @@ category `loader-chip-mismatch`），**一次 `Open` 都不会发生**。这是�
 
 `uf.BridgeConnector`（`internal/uf/bridge.go`）是 M3b 的绑定层：
 
-- `Open` 先 `Bridge.List()`，按 `bcdUSB bit0` 选设备：第一次要 MASKROM，`db` 之后要 LOADER；
+- `Open` 先 `Bridge.List()`，按模式选设备：第一次要 MASKROM，`db` 之后要 LOADER（模式判定是
+  `bcdUSB bit0` + 名称字符串回退，见 [protocol-notes.md §6](protocol-notes.md#6-设备模式判定)）；
 - 优先按页面给的 opaque `Handle` 打开（设备列表重排也不会开错板子），失败再退回到“期望模式的第一台”；
 - `Link` 从 `device.Info` 派生，页面的接口/端点扫描仍然是唯一知道 descriptor 的地方；
 - `LastSeen()` 留给页面解释“为什么没找到设备”（最常见的是重新枚举导致按实例授权失效）。
@@ -298,6 +299,10 @@ category `loader-chip-mismatch`），**一次 `Open` 都不会发生**。这是�
 浏览器侧由 `cmd/wasm` 的 `ufPlan` / `ufRun` / `ufCancel` 驱动：镜像以
 `{name, size, read(offset,length)}` 的形式交给 Go，`rkfw.OpenReaderAt` 分块读取，所以多 GiB 的镜像
 不会被整体搬进 wasm 内存；`ufRun` 的 `mock:true` 走 `uf.SimConnector`（同一状态机，不碰 USB）。
+
+`Download Boot` 之后核心进入等待重新枚举：`waitForLoader` 立刻发一条带 `tag: "reenum-wait"` 的事件
+（页面据此马上弹出重新授权向导），看到 LOADER 后再发 `tag: "reenum-done"`（页面收起向导）。浏览器页面
+的默认等待窗口是 `uf.PageReenumTimeout`（60 s），CLI 默认仍是 `uf.DefaultReenumTimeout`（20 s）。
 
 ## 10. 仍需真机确认的清单
 

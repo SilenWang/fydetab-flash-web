@@ -81,7 +81,8 @@ export function createMockHost({ handle = 'mock:1', onLog = () => {} } = {}) {
       usbVersionMajor: 2,
       usbVersionMinor: 0,
       usbVersionSubminor: state.mode === 'loader' ? 1 : 0, // bit0 => LOADER
-      productName: state.mode === 'loader' ? 'RK3588 mock (loader)' : 'RK3588 mock (maskrom)',
+      // A bare maskrom exposes no product/serial strings; the LOADER does.
+      productName: state.mode === 'loader' ? 'RK3588 mock (loader)' : '',
       serialNumber: '',
       interfaceNumber: 0,
       interfaceClass: 0xff,

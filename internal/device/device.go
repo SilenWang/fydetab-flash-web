@@ -14,8 +14,9 @@ import (
 )
 
 // RawInfo is what the page's main thread can read from a WebUSB device without
-// opening it. Mode is derived here, not in JavaScript, so the bcdUSB bit-0
-// convention has exactly one implementation.
+// opening it. Mode is derived here, not in JavaScript, so the mode rule (bcdUSB
+// bit 0 plus the name-string fallback for the RK3588 LOADER) has one
+// implementation shared by `ld`, `db` and the write path.
 type RawInfo struct {
 	VendorID           uint16 `json:"vendorId"`
 	ProductID          uint16 `json:"productId"`
@@ -68,7 +69,7 @@ func ModeLabel(m rockusb.MediaMode) string {
 // Info converts raw WebUSB data into the listed form.
 func (raw RawInfo) Info(devNo int) Info {
 	bcdUSB := rockusb.PackBCDUSB(raw.USBVersionMajor, raw.USBVersionMinor, raw.USBVersionSubminor)
-	mode := rockusb.ModeFromDescriptor(raw.VendorID, bcdUSB)
+	mode := rockusb.ModeFromDescriptor(raw.VendorID, bcdUSB, raw.ProductName, raw.SerialNumber)
 	return Info{
 		DevNo:           devNo,
 		VendorID:        raw.VendorID,

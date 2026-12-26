@@ -152,9 +152,11 @@ function createFakeDevice({ failStorage = false } = {}) {
     deviceClass: 0,
     deviceSubclass: 0,
     deviceProtocol: 0,
-    manufacturerName: 'Rockchip',
-    productName: 'Fydetab Duo',
-    serialNumber: 'RK3588TEST',
+    // A bare BootROM exposes no USB string descriptors at all (real MASKROM
+    // sample: internal/rockusb/testdata/maskrom.device.json).
+    manufacturerName: null,
+    productName: null,
+    serialNumber: null,
     opened: false,
     configuration: null,
     configurations: [

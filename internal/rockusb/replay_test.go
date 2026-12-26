@@ -209,7 +209,8 @@ func TestReplayAgainstMaskromTransport(t *testing.T) {
 
 // TestReplayDeviceDescriptorMatchesMaskrom pins the companion descriptor
 // fixture: the same hardware run that produced the CBW trace also recorded
-// 2207:350b with bcdUSB 0x0200 (bit0=0 ⇒ MASKROM) and the bulk pair 0x81/0x02.
+// 2207:350b with bcdUSB 0x0200 (bit0=0) and NO name strings, which is what
+// makes it MASKROM (see TestModeFromDescriptorRealFixtures).
 func TestReplayDeviceDescriptorMatchesMaskrom(t *testing.T) {
 	raw, err := os.ReadFile("testdata/maskrom.device.json")
 	if err != nil {
@@ -222,9 +223,11 @@ func TestReplayDeviceDescriptorMatchesMaskrom(t *testing.T) {
 			BulkOut uint8 `json:"bulkOut"`
 		} `json:"link"`
 		USBDescriptor struct {
-			VendorID string `json:"vendorId"`
-			BcdUSB   string `json:"bcdUSB"`
-			Mode     string `json:"mode"`
+			VendorID     string  `json:"vendorId"`
+			ProductName  *string `json:"productName"`
+			SerialNumber *string `json:"serialNumber"`
+			BcdUSB       string  `json:"bcdUSB"`
+			Mode         string  `json:"mode"`
 		} `json:"usbDescriptor"`
 	}
 	if err := json.Unmarshal(raw, &desc); err != nil {
@@ -240,7 +243,11 @@ func TestReplayDeviceDescriptorMatchesMaskrom(t *testing.T) {
 		t.Errorf("mode = %q / %q, want MASKROM", desc.Mode, desc.USBDescriptor.Mode)
 	}
 	bcd := uint32(0x0200)
-	if mode := ModeFromDescriptor(RockchipVendorID, bcd); mode != ModeMaskrom {
+	if desc.USBDescriptor.ProductName != nil || desc.USBDescriptor.SerialNumber != nil {
+		t.Errorf("a bare maskrom exposes no name strings, fixture has %v/%v",
+			desc.USBDescriptor.ProductName, desc.USBDescriptor.SerialNumber)
+	}
+	if mode := ModeFromDescriptor(RockchipVendorID, bcd, "", ""); mode != ModeMaskrom {
 		t.Errorf("fixture descriptor maps to %v, want MASKROM", mode)
 	}
 	if desc.Link.BulkIn != 1 || desc.Link.BulkOut != 2 {

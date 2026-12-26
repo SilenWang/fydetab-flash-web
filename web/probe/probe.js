@@ -155,7 +155,7 @@ function describeDevice(device) {
     bcdUSB: hex4(bcdUSB),
     usbVersion: `${device.usbVersionMajor}.${device.usbVersionMinor}.${device.usbVersionSubminor}`,
     bcdUSBLowBit: bcdUSB & 1,
-    mode: modeFromDescriptor(device.vendorId, bcdUSB),
+    mode: modeFromDescriptor(device.vendorId, bcdUSB, device.productName ?? '', device.serialNumber ?? ''),
     deviceVersion: `${device.deviceVersionMajor}.${device.deviceVersionMinor}.${device.deviceVersionSubminor}`,
     deviceClass: device.deviceClass,
     deviceSubclass: device.deviceSubclass,

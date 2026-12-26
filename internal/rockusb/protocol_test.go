@@ -2,6 +2,9 @@ package rockusb
 
 import (
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"os"
 	"testing"
 )
 
@@ -203,14 +206,90 @@ func TestParseStorageEmpty(t *testing.T) {
 }
 
 func TestModeFromDescriptor(t *testing.T) {
-	if got := ModeFromDescriptor(0x2207, PackBCDUSB(2, 0, 0)); got != ModeMaskrom {
-		t.Errorf("bcdUSB 0x0200 => %v, want MASKROM", got)
-	}
-	if got := ModeFromDescriptor(0x2207, PackBCDUSB(2, 0, 1)); got != ModeLoader {
+	// bit 0 set is LOADER regardless of the name strings.
+	if got := ModeFromDescriptor(0x2207, PackBCDUSB(2, 0, 1), "", ""); got != ModeLoader {
 		t.Errorf("bcdUSB 0x0201 => %v, want LOADER", got)
 	}
-	if got := ModeFromDescriptor(0x1234, PackBCDUSB(2, 0, 0)); got != ModeUnknown {
+	if got := ModeFromDescriptor(0x2207, PackBCDUSB(2, 0, 1), "USB-MSC", "rockchip"); got != ModeLoader {
+		t.Errorf("bcdUSB 0x0201 with names => %v, want LOADER", got)
+	}
+	// bit 0 clear with no strings is the bare BootROM (real MASKROM sample).
+	if got := ModeFromDescriptor(0x2207, PackBCDUSB(2, 0, 0), "", ""); got != ModeMaskrom {
+		t.Errorf("bcdUSB 0x0200 without names => %v, want MASKROM", got)
+	}
+	// bit 0 clear WITH a string is the RK3588 LOADER (real post-db sample:
+	// bcdUSB 0x0200, product "USB-MSC", serial "rockchip").
+	if got := ModeFromDescriptor(0x2207, PackBCDUSB(2, 0, 0), "USB-MSC", "rockchip"); got != ModeLoader {
+		t.Errorf("bcdUSB 0x0200 with product+serial => %v, want LOADER", got)
+	}
+	if got := ModeFromDescriptor(0x2207, 0x0200, "USB-MSC", ""); got != ModeLoader {
+		t.Errorf("bcdUSB 0x0200 with product only => %v, want LOADER", got)
+	}
+	if got := ModeFromDescriptor(0x2207, 0x0200, "", "rockchip"); got != ModeLoader {
+		t.Errorf("bcdUSB 0x0200 with serial only => %v, want LOADER", got)
+	}
+	// Whitespace-only strings are not names.
+	if got := ModeFromDescriptor(0x2207, 0x0200, "  ", "\t"); got != ModeMaskrom {
+		t.Errorf("bcdUSB 0x0200 with blank names => %v, want MASKROM", got)
+	}
+	if got := ModeFromDescriptor(0x1234, PackBCDUSB(2, 0, 0), "USB-MSC", "rockchip"); got != ModeUnknown {
 		t.Errorf("foreign VID => %v, want UNKNOWN", got)
+	}
+}
+
+// The two real descriptors this rule was derived from: the bare maskrom has no
+// name strings, and the post-Download-Boot LOADER still reports bcdUSB 0x0200
+// and is only identifiable by "USB-MSC" / "rockchip" (SIL-1383).
+func TestModeFromDescriptorRealFixtures(t *testing.T) {
+	type fixture struct {
+		Mode          string `json:"mode"`
+		USBDescriptor struct {
+			VendorID     string  `json:"vendorId"`
+			ProductName  *string `json:"productName"`
+			SerialNumber *string `json:"serialNumber"`
+			BCDUSB       string  `json:"bcdUSB"`
+			Mode         string  `json:"mode"`
+		} `json:"usbDescriptor"`
+	}
+	cases := []struct {
+		file      string
+		wantMode  MediaMode
+		wantLabel string
+	}{
+		{"testdata/maskrom.device.json", ModeMaskrom, "MASKROM"},
+		{"testdata/loader.device.json", ModeLoader, "LOADER"},
+	}
+	for _, tc := range cases {
+		raw, err := os.ReadFile(tc.file)
+		if err != nil {
+			t.Fatalf("read %s: %v", tc.file, err)
+		}
+		var f fixture
+		if err := json.Unmarshal(raw, &f); err != nil {
+			t.Fatalf("parse %s: %v", tc.file, err)
+		}
+		var bcd uint32
+		if _, err := fmt.Sscanf(f.USBDescriptor.BCDUSB, "0x%04x", &bcd); err != nil {
+			t.Fatalf("%s bcdUSB %q: %v", tc.file, f.USBDescriptor.BCDUSB, err)
+		}
+		name := ""
+		if f.USBDescriptor.ProductName != nil {
+			name = *f.USBDescriptor.ProductName
+		}
+		serial := ""
+		if f.USBDescriptor.SerialNumber != nil {
+			serial = *f.USBDescriptor.SerialNumber
+		}
+		if bcd&1 != 0 {
+			t.Fatalf("%s fixture is meant to exercise the bit0=0 path, got bcdUSB 0x%04x", tc.file, bcd)
+		}
+		got := ModeFromDescriptor(RockchipVendorID, bcd, name, serial)
+		if got != tc.wantMode {
+			t.Errorf("%s: bcdUSB 0x%04x product=%q serial=%q => %v, want %v", tc.file, bcd, name, serial, got, tc.wantMode)
+		}
+		if f.Mode != tc.wantLabel || f.USBDescriptor.Mode != tc.wantLabel {
+			t.Errorf("%s fixture mode = %q/%q, want %q", tc.file, f.Mode, f.USBDescriptor.Mode, tc.wantLabel)
+		}
 	}
 }
 

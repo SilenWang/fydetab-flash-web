@@ -185,8 +185,14 @@ export function packBCDUSB(major = 0, minor = 0, subminor = 0) {
   return ((major << 8) | (minor << 4) | subminor) >>> 0;
 }
 
-// RKScan.cpp: for VID 0x2207, bit 0 of bcdUSB is clear in MASKROM and set in LOADER.
-export function modeFromDescriptor(vendorId, bcdUSB) {
+// RKScan.cpp: for VID 0x2207, bit 0 of bcdUSB is clear in MASKROM and set in
+// LOADER. The RK3588 LOADER re-enumerates with bcdUSB 0x0200 (bit 0 still
+// clear) and only its name strings tell it apart ("USB-MSC" / "rockchip"),
+// while the bare BootROM exposes none (SIL-1383). Same rule as
+// internal/rockusb.ModeFromDescriptor and web/app/devices.js.
+export function modeFromDescriptor(vendorId, bcdUSB, productName = '', serialNumber = '') {
   if (vendorId !== ROCKCHIP_VENDOR_ID) return 'UNKNOWN';
-  return bcdUSB & 1 ? 'LOADER' : 'MASKROM';
+  if (bcdUSB & 1) return 'LOADER';
+  if (String(productName ?? '').trim() !== '' || String(serialNumber ?? '').trim() !== '') return 'LOADER';
+  return 'MASKROM';
 }
