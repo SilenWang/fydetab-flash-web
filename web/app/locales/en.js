@@ -200,6 +200,8 @@ export default {
   'write.step.cable': 'Try another cable or USB port; if it still fails, export the log.',
   'write.title.running': 'Flashing…',
   'write.title.done': 'Flashing done',
+  'write.resuming': 'Resuming at {item}: completed items are skipped and this item is rewritten from its start',
+  'write.resumeNext': 'The write stopped at {item}: after reconnecting and re-authorising, press “Start flashing” again and it resumes there (completed items are not rewritten)',
   'write.probeOff': 'WRITE_LBA limit probe: off (default 128 sectors)',
   'write.probeOn': 'WRITE_LBA limit probe: on (safe LBA {lba})',
   'write.probeOnAuto': 'WRITE_LBA limit probe: on (safe LBA chosen from the plan)',

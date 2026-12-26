@@ -40,16 +40,31 @@
 
 方案 2 的 `WRITE_LBA` 上限探测默认关闭：`Options.ProbeTransferLimit`（或环境变量
 `UF_PROBE_TRANSFER_LIMIT=1`）显式开启后，内核按 1024 → 512 → 256 扇区依次在安全 LBA（`Options.ProbeLBA`，
-否则取第一个够大的 item）写入确定性 pattern 并逐字节读回，采用第一个通过的大小；
-`Report.TransferLimit` 记录每个候选与最终值，全部被拒时回退 128 扇区并记 warning。浏览器页面用
-URL 参数 `?probe=1`（可加 `?probeLba=0x…`）开启，默认路径不变，见 [usage-web.md](usage-web.md)。
+否则优先取 READ_LBA 窗口内第一个够大的 item，窗口内没有时取第一个够大的 item）写入确定性 pattern 并读回，
+采用第一个通过的大小；`Report.TransferLimit` 记录每个候选与最终值，全部被拒时回退 128 扇区并记 warning。
+浏览器页面用 URL 参数 `?probe=1`（可加 `?probeLba=0x…`）开启，默认路径不变，见 [usage-web.md](usage-web.md)。
+
+探测的判定细节（SIL-1383 真机复验后修正）：
+
+- **读回窗口**：loader 的 `READ_LBA` 在 32 MiB（`Options.ReadLimitSectors`）以上返回擦除态 `0xCC`，写入却
+  正常（SIL-515）。探测 LBA 落在窗口外时，读回不可能匹配 pattern —— 这是硬件限制，不是数据损坏。此时
+  探测**按 CSW 成功采用该大小**，attempt detail 与 report warning 都写明「只按 CSW 采用、未做读回校验」，
+  并附上读回差异摘要；窗口内的探测才做逐字节读回。
+- **不一致先确认**：窗口内读回不一致时，先复读一次（排除缓存/迟到的旧数据），仍不一致再重写同一 pattern
+  并再读一次；任一次一致即采用该大小，并在 detail 记录首次不一致偏移与哪次确认通过。
+- **仍不一致就试更小候选**：确认后仍不一致只拒绝当前大小，继续试 512 / 256（不再直接放弃整个探测）；
+  全部失败才回退 128。
+- **诊断**：每次不一致/未校验的 detail 带**首个不一致偏移**（含两侧字节与长度）和**两侧 sha256**，
+  便于区分「首字节就是擦除态」「中途损坏」「长度不符」。
 
 ## 3. 超时与重试
 
 - 每次 USB 传输有独立 deadline（`--timeout`，默认 5 s）。超时后调用 `Transport.Reset()`
   清掉半途的管道状态。
-- **只有超时会重试**（`--retries`，默认 1 次额外尝试）。重试重发整个 CBW→data→CSW 序列；
-  `WRITE_LBA` 对同一 LBA 同一数据是幂等的，所以安全。
+- **超时与瞬时 USB 传输错误会重试**（`--retries`，默认 1 次额外尝试；浏览器页面默认也传 1）：
+  超时，以及浏览器桥报的 `Failed to execute 'transferIn/transferOut' ... A transfer error has occurred.`
+  （或 `babble`）这类传输错误。重试重发整个 CBW→data→CSW 序列；`WRITE_LBA` 对同一 LBA 同一数据是幂等的，
+  所以安全。设备真的掉线时重试会快速再失败，不会改变结论。
 - CSW failed、tag 不匹配、bulk STALL、断线都是设备的确定性回答，不重试，直接中止。
 - 取消（浏览器里的按钮 / CLI 的 Ctrl-C）通过 `context` 在传输与 chunk 边界生效；取消后**不再发
   `rd`**，设备留在 LOADER。
@@ -88,6 +103,9 @@ connect ─┬─ MASKROM ──> Download Boot(ul) ──> 等待重新枚举�
   - `hint`，包含 `--resume-from <item>`。
 - `--resume-from <item>` 跳过它之前的 item；**该 item 本身从头重写**（同数据同 LBA，幂等）。
   这是有意的：中途失败的 item 在 flash 上可能是半截内容，按 item 粒度重写比尝试续到扇区更安全。
+- 浏览器页面把失败报告的 `nextItem` 记下来：重新连接/重新授权后再点「开始刷写」，自动带
+  `startItem` 从该项续刷（日志写「从 {item} 续刷」并跳过已完成 item）；选新镜像会清掉续刷点。
+  hint 文案同时给出 CLI 的 `--resume-from <item>` 与页面自动续刷的说明。
 - `rd` 之后设备会重新枚举，浏览器授权同样可能失效；这是成功路径的已知行为，不是失败。
 
 ## 5. gpt 阶段：IDB、分区表与 parameter

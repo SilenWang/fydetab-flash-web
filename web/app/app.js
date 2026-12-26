@@ -55,7 +55,7 @@ const $ = (id) => document.getElementById(id);
 
 // Displayed in the first log line so a stale browser cache is easy to spot.
 // Must match the service worker cache version in sw.js (checked by pwa.test).
-const APP_VERSION = 'm4b-19';
+const APP_VERSION = 'm4b-20';
 
 // `pixi run dev` serves on a loopback host. A service worker there would keep
 // serving cached static files (cache-first) after the local source changed, so
@@ -233,6 +233,9 @@ const state = {
   // The WRITE_LBA probe outcome of the last run (Report.TransferLimit); nil
   // when the probe was off, so the exported NDJSON shows which path ran.
   transferLimit: null,
+  // Item a failed run stopped at (RunError.nextItem): the next "start" resumes
+  // there instead of rewriting every completed item.
+  resumeItem: '',
   write: { startedAt: 0, phase: '', speed: 0, lastPercent: 0 },
   wake: { status: WAKE_STATUS.IDLE, enabled: true, supported: true, active: false, reason: '' },
   wakeLogged: null,
@@ -1042,6 +1045,7 @@ async function chooseImage(file, meta = {}) {
   state.imageSize = file.size ?? 0;
   state.plan = null;
   state.writeDone = false;
+  state.resumeItem = '';
   state.eraseChoiceNeeded = false;
   verifyToken += 1; // any verification still running belongs to the old image
   state.verifying = false;
@@ -1610,6 +1614,7 @@ async function startWrite() {
   const payload = imagePayload();
   if (!payload) return;
   const opts = { ...planOptions(), deviceHandle: currentHandle(), ...probeRunOptions() };
+  if (state.resumeItem) opts.startItem = state.resumeItem;
   // Ask for the screen wake lock before the write starts. It never throws and
   // never gates the write: refusal or a missing API only updates the status
   // line under the progress panel.
@@ -1636,6 +1641,7 @@ async function startWrite() {
   );
   if (PROBE.invalidLba) log.warn('write', t('write.probeLbaInvalid', { value: PROBE.invalidLba }));
   log.info('write', probeLogLine());
+  if (state.resumeItem) log.info('write', t('write.resuming', { item: state.resumeItem }));
   try {
     await request({ type: 'uf-run', ...payload, opts });
   } catch (err) {
@@ -1739,6 +1745,11 @@ function renderUfResult(result) {
     );
   }
   if (run?.transferLimit) logTransferLimit(run.transferLimit);
+  // A failed write remembers where it stopped: reconnecting and pressing
+  // "start" again continues from that item (the runner's StartItem), so a
+  // 7.8 GiB image does not have to be rewritten from the beginning.
+  state.resumeItem = run?.error?.nextItem ?? '';
+  if (state.resumeItem) log.warn('write', t('write.resumeNext', { item: state.resumeItem }));
   if (!result.ok || !run) {
     const message = result.error || t('write.failed');
     log.error('write', message);
@@ -1762,6 +1773,7 @@ function renderUfResult(result) {
   if (run.error) renderRunFailure(run.error);
   if (run.ok) {
     clearReconnect('write-complete');
+    state.resumeItem = '';
     state.dbDone = true;
     state.writeDone = true;
     ui.writeBar.style.width = '100%';
@@ -1794,7 +1806,11 @@ function logTransferLimit(tl) {
   if (tl.attempts?.length) {
     log.debug(
       'write',
-      t('write.probeAttempts', { attempts: tl.attempts.map((a) => `${a.sectors} ${a.ok ? '✓' : '✗'}`).join(' · ') }),
+      t('write.probeAttempts', {
+        attempts: tl.attempts
+          .map((a) => `${a.sectors} ${a.ok ? '✓' : '✗'}${a.detail ? `（${a.detail}）` : ''}`)
+          .join(' · '),
+      }),
     );
   }
 }
