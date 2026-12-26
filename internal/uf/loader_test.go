@@ -123,6 +123,39 @@ func TestRunRefusalMentionsANonImageLoader(t *testing.T) {
 	}
 }
 
+// A loader that cannot be read or parsed stops the run in checkLoaderPlan,
+// before r.rep.Loader is assigned. Run must still return a non-nil report
+// (with Loader == nil and a loader-invalid category), because the wasm bridge
+// relies on that contract and on out.Loader being nil to avoid dereferencing
+// a nil loader.
+func TestRunLoaderInvalidKeepsReportButLeavesLoaderNil(t *testing.T) {
+	layout := newTestLayout(t)
+	plan := layout.plan(t)
+	plan.Loader = &LoaderPlan{
+		FileOffset: layout.loaderOff,
+		Length:     int64(len("not an RKBOOT container")),
+		Bytes:      []byte("not an RKBOOT container"),
+	}
+	conn := NewSimConnector(testSimConfig(plan))
+
+	rep, err := runPlan(t, plan, layout, conn, testOptions())
+	if err == nil {
+		t.Fatal("a corrupt loader must fail the run")
+	}
+	if rep == nil {
+		t.Fatal("Run must return a report even when the loader is invalid")
+	}
+	if rep.Loader != nil {
+		t.Fatalf("report loader = %+v, want nil when the loader never parsed", rep.Loader)
+	}
+	if rep.Error == nil || rep.Error.Category != "loader-invalid" {
+		t.Fatalf("report error = %+v, want category loader-invalid", rep.Error)
+	}
+	if len(conn.Simulators()) != 0 {
+		t.Fatalf("the device was opened despite an invalid loader: %d instance(s)", len(conn.Simulators()))
+	}
+}
+
 // --- Download Boot failure split -------------------------------------------
 
 // rejectControl wraps a transport and makes the first n vendor control

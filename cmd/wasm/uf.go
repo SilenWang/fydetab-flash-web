@@ -468,9 +468,14 @@ func ufRun(_ js.Value, args []js.Value) any {
 		defer cancel()
 		out, runErr := uf.Run(ctx, plan, src, conn, runOpts)
 		res.Run = out
-		if out != nil && res.Loader != nil {
+		if out != nil && out.Loader != nil {
 			// The report records what was actually sent; the page's loader
 			// block keeps the plan's identity (same blob, richer fields).
+			// out.Loader is nil when the run stopped in checkLoaderPlan
+			// (loader-invalid: the blob could not be read or parsed), even
+			// though the plan already carried res.Loader. Guard on the field
+			// we dereference so that path returns a classified error instead
+			// of panicking the worker.
 			res.Facts.LoaderSHA256 = out.Loader.SHA256
 			res.Facts.LoaderChipCheck = out.Loader.ChipCheck
 			res.Facts.LoaderBuildTime = out.Loader.BuildTime
