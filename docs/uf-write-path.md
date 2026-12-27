@@ -38,11 +38,13 @@
 `ERASE_LBA` 最多 **32768 扇区（16 MiB）**，对应 `erase_partition`。`uf` 的“分块 1–4 MiB”是
 **进度/重试粒度**（`--chunk-size`，默认 4 MiB）：一个 chunk 会被 `WriteLBAs` 再拆成多个 64 KiB 传输。
 
-方案 2 的 `WRITE_LBA` 上限探测默认关闭：`Options.ProbeTransferLimit`（或环境变量
-`UF_PROBE_TRANSFER_LIMIT=1`）显式开启后，内核按 1024 → 512 → 256 扇区依次在安全 LBA（`Options.ProbeLBA`，
-否则优先取 READ_LBA 窗口内第一个够大的 item，窗口内没有时取第一个够大的 item）写入确定性 pattern 并读回，
-采用第一个通过的大小；`Report.TransferLimit` 记录每个候选与最终值，全部被拒时回退 128 扇区并记 warning。
-浏览器页面用 URL 参数 `?probe=1`（可加 `?probeLba=0x…`）开启，默认路径不变，见 [usage-web.md](usage-web.md)。
+`WRITE_LBA` 上限探测：内核层仍是**显式开启**（`Options.ProbeTransferLimit` 或环境变量
+`UF_PROBE_TRANSFER_LIMIT=1`，CLI `uf` 默认关闭、默认 128 扇区不变）；开启后按 1024 → 512 → 256 扇区
+依次在安全 LBA（`Options.ProbeLBA`，否则优先取 READ_LBA 窗口内第一个够大的 item，窗口内没有时取第一个
+够大的 item）写入确定性 pattern 并读回，采用第一个通过的大小；`Report.TransferLimit` 记录每个候选与最终值，
+全部被拒时回退 128 扇区并记 warning。**浏览器页面默认开启探测**（每次 `uf-run` 固定传
+`probeTransferLimit: true`，没有 URL 开关，也不再接受 `probeLba`；安全 LBA 由计划自动选择，窗口内优先），
+见 [usage-web.md](usage-web.md)。
 
 探测的判定细节（SIL-1383 真机复验后修正）：
 
@@ -267,7 +269,7 @@ pixi run uf --mock --log uf.ndjson update.img             # 导出 JSON 日志
 transfer 投影成 `stage` / `length` / `durationMs`（外加 `seq` / `opName` / `status` / `note`），
 按交换采样后记录（`internal/uf/trace.go`：前 32 个交换全留，之后每留 16 个交换步长翻倍；
 重试与失败/短传输永不丢弃）。3.8 GiB、128 扇区的写入约保留 700 条传输；导出的 NDJSON 每条带
-同字段的 `meta`，header 另写 `probe`（是否 `?probe=1`）与本次 `transferLimit`。
+同字段的 `meta`，header 另写 `probe`（页面固定 `enabled: true`，探测为默认行为）与本次 `transferLimit`。
 
 ## 9. WebUSB 绑定与 loader 自检（M3b）
 
@@ -331,8 +333,8 @@ host 会话留到下一次运行。页面也消费了 worker 的 `uf-cancel` 回
 ## 10. 仍需真机确认的清单
 
 1. `WRITE_LBA` 的单次传输上限（默认 128 扇区）与 RK3588 loader 的实际接受值（方案 2 的
-   256 / 512 / 1024 扇区探测）、CSW 时序；页面 `?probe=1` 导出的 NDJSON 里逐块看 `cbw` / `data` /
-   `csw` 的 `durationMs`；
+   256 / 512 / 1024 扇区探测）、CSW 时序；页面默认探测导出的 NDJSON 里逐块看 `cbw` / `data` /
+   `csw` 的 `durationMs`（2026-12-27 真机已确认 1024 扇区 ✓、约 27.7 MiB/s，瓶颈在 data 搬运）；
 2. IDB 字节模型（第 5 节全部三项）；
 3. 擦除尾部是否必要/如何生效（第 6 节）；
 4. `DEVICE_RESET` 后设备重新枚举的时序与浏览器授权失效方式；

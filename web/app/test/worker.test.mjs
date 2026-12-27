@@ -208,8 +208,9 @@ test('a uf-plan reply is not posted as a write result', async () => {
 });
 
 // The write path's page side: uf-run must stream one uf-event per sampled USB
-// transfer and pass the explicit WRITE_LBA probe options through to the core.
-test('a uf-run streams transfer traces and passes the WRITE_LBA probe options through', async () => {
+// transfer and pass the page's default WRITE_LBA probe options through to the
+// core (probe always on, automatic safe LBA inside the read window).
+test('a uf-run streams transfer traces and passes the page-default WRITE_LBA probe options through', async () => {
   await loaded;
   messages.length = 0;
   globalThis.self.onmessage({ data: { type: 'mode', mode: 'mock' } });
@@ -222,12 +223,15 @@ test('a uf-run streams transfer traces and passes the WRITE_LBA probe options th
       type: 'uf-run',
       id,
       demo: true,
-      opts: { mock: true, eraseTail: 'none', chunkSize: 1 << 20, probeTransferLimit: true },
+      opts: { mock: true, eraseTail: 'none', chunkSize: 1 << 20, retries: 1, probeTransferLimit: true },
     },
   });
   const reply = await waitFor((m) => m.type === 'uf-result' && m.id === id, 60000, 'uf run reply');
   assert.equal(reply.result.ok, true, reply.result.error);
-  assert.equal(reply.result.run.transferLimit.selectedSectors, 1024);
+  const limit = reply.result.run.transferLimit;
+  assert.equal(limit.selectedSectors, 1024);
+  assert.equal(limit.fallback, false);
+  assert.ok(limit.lba + 1024 <= 0x10000, `probe LBA 0x${limit.lba.toString(16)} must be inside the 32 MiB read window`);
   assert.ok(reply.result.trace.transfersKept > 0, 'the reply must carry the trace stats');
 
   const traces = messages.filter((m) => m.type === 'uf-event' && m.id === id && m.kind === 'trace');

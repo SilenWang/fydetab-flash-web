@@ -55,7 +55,7 @@ const $ = (id) => document.getElementById(id);
 
 // Displayed in the first log line so a stale browser cache is easy to spot.
 // Must match the service worker cache version in sw.js (checked by pwa.test).
-const APP_VERSION = 'm4b-21';
+const APP_VERSION = 'm4b-22';
 
 // `pixi run dev` serves on a loopback host. A service worker there would keep
 // serving cached static files (cache-first) after the local source changed, so
@@ -68,25 +68,11 @@ const LOCAL_DEV = (() => {
 const QUERY = new URLSearchParams(globalThis.location?.search ?? '');
 const FORCE_SW = QUERY.has('sw');
 
-// 方案 2: the WRITE_LBA size probe is explicit, never the default. Without
-// ?probe=1 the page passes nothing and the core keeps the 128-sector default
-// (default-path behaviour is unchanged). ?probeLba=0x1000 pins the scratch LBA
-// the probe writes to; without it the core picks the first planned item that
-// can hold the largest candidate.
-const PROBE = parseProbeQuery(QUERY);
-
-function parseProbeQuery(query) {
-  const raw = String(query.get('probe') ?? '').trim().toLowerCase();
-  const enabled = raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
-  const lbaRaw = String(query.get('probeLba') ?? '').trim();
-  if (!lbaRaw) return { enabled, lba: 0, invalidLba: '' };
-  // Accept 0x-prefixed hex as well as decimal; anything else is reported in the
-  // log and dropped instead of silently probing the wrong block.
-  if (!/^(0x[0-9a-f]+|\d+)$/i.test(lbaRaw)) return { enabled, lba: 0, invalidLba: lbaRaw };
-  const lba = Number.parseInt(lbaRaw, /^0x/i.test(lbaRaw) ? 16 : 10);
-  if (!Number.isInteger(lba) || lba < 0 || lba > 0xffffffff) return { enabled, lba: 0, invalidLba: lbaRaw };
-  return { enabled, lba, invalidLba: '' };
-}
+// The WRITE_LBA size probe is the page's default behaviour: every write asks
+// the core to try 1024/512/256 sectors and adopt the largest size the device
+// accepts, falling back to 128 when none is accepted. There is no URL switch;
+// the core picks the scratch LBA from the plan (inside the read window first).
+// The CLI keeps its own opt-in default.
 
 const ui = {
   banner: $('banner'),
@@ -231,7 +217,8 @@ const state = {
   ufProgress: 0,
   writeDone: false,
   // The WRITE_LBA probe outcome of the last run (Report.TransferLimit); nil
-  // when the probe was off, so the exported NDJSON shows which path ran.
+  // before the first run or when the run stopped before probing, so the
+  // exported NDJSON still shows what the probe adopted.
   transferLimit: null,
   // Item a failed run stopped at (RunError.nextItem): the next "start" resumes
   // there instead of rewriting every completed item.
@@ -373,7 +360,7 @@ function exportLog() {
     imageSource: state.imageMeta.source,
     verification: { status: state.verification.status, level: state.verification.level, summary: state.verification.summary },
     plan: state.plan ? { ok: state.plan.ok, facts: state.plan.facts ?? null, error: state.plan.error ?? null } : null,
-    probe: { enabled: PROBE.enabled, lba: PROBE.lba || null },
+    probe: { enabled: true, lba: null },
     transferLimit: state.transferLimit ?? null,
     device: state.deviceState
       ? { mode: state.deviceState.mode, current: state.deviceState.current, selected: state.selectedKey }
@@ -1619,7 +1606,7 @@ async function startWrite() {
   }
   const payload = imagePayload();
   if (!payload) return;
-  const opts = { ...planOptions(), deviceHandle: currentHandle(), ...probeRunOptions() };
+  const opts = { ...planOptions(), deviceHandle: currentHandle(), probeTransferLimit: true };
   if (state.resumeItem) opts.startItem = state.resumeItem;
   // Ask for the screen wake lock before the write starts. It never throws and
   // never gates the write: refusal or a missing API only updates the status
@@ -1645,8 +1632,7 @@ async function startWrite() {
       verification: state.verification.summary,
     }),
   );
-  if (PROBE.invalidLba) log.warn('write', t('write.probeLbaInvalid', { value: PROBE.invalidLba }));
-  log.info('write', probeLogLine());
+  log.info('write', t('write.probeDefault'));
   if (state.resumeItem) log.info('write', t('write.resuming', { item: state.resumeItem }));
   try {
     await request({ type: 'uf-run', ...payload, opts });
@@ -1669,22 +1655,6 @@ function currentHandle() {
   const list = ds?.devices ?? [];
   const current = list.find((d) => d.devNo === ds?.current) ?? (list.length === 1 ? list[0] : null);
   return current?.handle ?? '';
-}
-
-// probeRunOptions is the only place the page turns 方案 2 on: with no
-// ?probe=1 it returns {} so the run options — and the core's 128-sector
-// default — stay exactly as before.
-function probeRunOptions() {
-  if (!PROBE.enabled) return {};
-  const opts = { probeTransferLimit: true };
-  if (PROBE.lba > 0) opts.probeLba = PROBE.lba;
-  return opts;
-}
-
-function probeLogLine() {
-  if (!PROBE.enabled) return t('write.probeOff');
-  if (PROBE.lba > 0) return t('write.probeOn', { lba: `0x${PROBE.lba.toString(16)}` });
-  return t('write.probeOnAuto');
 }
 
 function renderUfEvent(msg) {

@@ -168,6 +168,34 @@ func (c *closeCountingConnector) Close() error {
 	return c.inner.Close()
 }
 
+func TestProbeTransferLBAPrefersTheReadWindow(t *testing.T) {
+	need := int64(probeMaxTransferSectors) * SectorSize
+	big := func(name string, lba uint32) Item {
+		return Item{Name: name, FileOffset: 0, Size: need, PaddedSize: need, TargetLBA: lba}
+	}
+	plan := &Plan{
+		Chip: "RK3588",
+		// An item above the READ_LBA window comes first in slice order; the
+		// item inside the window must still win, so the read-back can verify.
+		Items: []Item{big("outside", 0x2000), big("inside", 0x800)},
+	}
+	r := &runner{plan: plan, opts: Options{ReadLimitSectors: 0x1000}, skipped: map[string]bool{}}
+	if lba, ok := r.probeTransferLBA(); !ok || lba != 0x800 {
+		t.Fatalf("probe LBA = 0x%x ok=%v, want 0x800 (inside the read window)", lba, ok)
+	}
+	// With no item inside the window, the first big item is used anyway (the
+	// probe then adopts on CSW only and warns that no read-back happened).
+	plan.Items = []Item{big("outside", 0x2000)}
+	if lba, ok := r.probeTransferLBA(); !ok || lba != 0x2000 {
+		t.Fatalf("fallback probe LBA = 0x%x ok=%v, want 0x2000", lba, ok)
+	}
+	// The explicit option still wins.
+	r.opts.ProbeLBA = 0x40
+	if lba, ok := r.probeTransferLBA(); !ok || lba != 0x40 {
+		t.Fatalf("explicit probe LBA = 0x%x ok=%v, want 0x40", lba, ok)
+	}
+}
+
 func TestRunCancelDuringReenumerationStillClosesConnector(t *testing.T) {
 	layout := newTestLayout(t)
 	plan := layout.plan(t)
