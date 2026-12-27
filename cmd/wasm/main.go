@@ -47,6 +47,10 @@ func main() {
 	// P8: read-only export of the STATE partition's debug logs over READ_LBA.
 	set("logExport", js.FuncOf(logExport))
 	set("logExportCancel", js.FuncOf(logExportCancel))
+	// P9: read-only READ_LBA window/GPT diagnostics and the low-LBA dump reader.
+	set("p9Diag", js.FuncOf(p9Diag))
+	set("p9ReadDump", js.FuncOf(p9ReadDump))
+	set("p9Cancel", js.FuncOf(p9Cancel))
 	set("imageLoader", js.FuncOf(imageLoader))
 	set("demoImage", js.FuncOf(demoImage))
 	set("close", js.FuncOf(closeDevice))
