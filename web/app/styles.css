@@ -926,3 +926,29 @@ select:focus-visible { border-color: var(--brand); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ------------------------------------------- P8 debug log export (read-only) */
+
+.log-export {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--outline);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.log-export[hidden] { display: none !important; }
+
+.log-export-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.log-export-title { font-size: 13px; font-weight: 600; }
+.log-export .note { margin: 0; }

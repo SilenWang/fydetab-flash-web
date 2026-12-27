@@ -44,6 +44,20 @@ WebAssembly, USB goes through WebUSB, and images never leave your machine.
 Needs Chrome / Edge / Chromium ≥ 89 and a USB-C cable that actually carries data. Linux wants a
 [udev rule](docs/99-rockchip-webusb.rules), Windows wants WinUSB, macOS wants nothing.
 
+## Export debug logs (read-only, Loader mode)
+
+With a P7 / P7b debug image the logs live in `/mnt/stateful_partition/thoriumos-debug-logs/` on the device.
+When ADB, USB sticks and Wi-Fi all fail, the page can read them out over the **Loader** connection:
+
+1. Power the tablet off and connect it with the flashing USB-C cable.
+2. Hold **Vol+** and tap **Power** to enter LOADER.
+3. Run `pixi run dev` and open `http://localhost:5174/app/`, then authorise the `0x2207` device.
+4. Click **Export debug logs**.
+5. The browser saves `thoriumos-logs.zip` — send that file back.
+
+Nothing is written to the eMMC, no image has to be selected first, and nothing is uploaded. Read-only boundary,
+failure messages and offline checks: [docs/usage-web.md](docs/usage-web.md) (Chinese).
+
 ## Docs
 
 Detailed docs are currently in Chinese: **[docs/README.md](docs/README.md)**.

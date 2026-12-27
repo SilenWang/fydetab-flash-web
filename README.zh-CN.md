@@ -42,6 +42,20 @@ macOS、Linux、Windows、ARM 小主机 —— 不必再迁就官方 `upgrade_to
 需要 Chrome / Edge / Chromium ≥ 89 和一根能传数据的 USB-C 线。Linux 装一条
 [udev 规则](docs/99-rockchip-webusb.rules)，Windows 换成 WinUSB，macOS 什么都不用装。
 
+## 取调试日志（只读，Loader 模式）
+
+刷了 P7 / P7b 调试镜像后，日志在设备的 `/mnt/stateful_partition/thoriumos-debug-logs/`。系统里的 ADB、U 盘、
+Wi-Fi 都不通时，可以在 **Loader 模式**直接只读导出：
+
+1. 平板关机，用刷机那根 USB-C 数据线连电脑；
+2. 按住 **Vol+** 点一下 **电源**，进 LOADER；
+3. `pixi run dev` 后打开 `http://localhost:5174/app/`，授权 `0x2207` 设备；
+4. 点页面上的 **导出调试日志**；
+5. 浏览器保存 `thoriumos-logs.zip`，回传即可。
+
+不写 eMMC、不需要先选镜像、不上传任何数据；只读边界、失败提示与离线验证见
+[usage-web.md](docs/usage-web.md#导出调试日志只读loader-模式)。
+
 ## 文档
 
 详细文档见 **[docs/README.md](docs/README.md)**（目前均为中文）。

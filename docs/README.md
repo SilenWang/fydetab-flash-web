@@ -5,7 +5,7 @@
 | 文档 | 内容 |
 |---|---|
 | [quickstart.md](quickstart.md) | 安装版 PWA 刷 Fydetab Duo：安装、进刷写模式、刷写、失败处理、日志 |
-| [usage-web.md](usage-web.md) | 页面使用：一次完整刷写、离线、驱动与授权 |
+| [usage-web.md](usage-web.md) | 页面使用：一次完整刷写、Loader 只读导出调试日志、离线、驱动与授权 |
 | [webusb-drivers.md](webusb-drivers.md) | macOS / Linux / Windows 的 WebUSB 与驱动说明 |
 | [pwa-offline.md](pwa-offline.md) | 安装、离线缓存、官方 `.zip` 直读、日志导出 |
 | [limitations.md](limitations.md) | 已知限制、待真机复验项、历史验收清单 |

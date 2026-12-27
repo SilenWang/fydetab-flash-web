@@ -54,6 +54,74 @@
 
 > 引导程序（loader）由镜像自带，仓库不分发 Rockchip loader blob，也不联网获取。
 
+## 导出调试日志（只读，Loader 模式）
+
+调试镜像（P7 / P7b / P7c1）会把 `chrome`、`ui.LATEST`、`messages`、crash 等持续写到设备本地的
+`/mnt/stateful_partition/thoriumos-debug-logs/`。当系统里的 ADB / U 盘 / Wi-Fi 都不通时，页面可以在
+**Loader 模式**下直接只读解析 eMMC 的 STATE 分区（ext4），把这个目录打包成 `thoriumos-logs.zip` 下载到本机。
+不写设备、不依赖 Wi-Fi/ADB/U 盘、不上传任何数据。
+
+### 你要做的（≤5 步）
+
+1. 平板**关机**，用平时刷机的 USB-C 数据线连到 Mac / PC。
+2. 按住 **Vol+**，点一下 **电源**，进入 LOADER（和刷机第 1 步相同）。
+3. 本地运行 `pixi run dev`，Chrome 打开 `http://localhost:5174/app/`，在「选择设备」里授权那个 `0x2207` 设备。
+4. 页面出现「**调试日志（只读）**」一栏，点 **导出调试日志**。进度条会显示已读字节、块数/缓存命中与打包进度。
+5. 结束后浏览器保存 **`thoriumos-logs.zip`**，回传即可。
+
+不需要终端命令，不需要在平板上操作，也**不需要先选镜像**；未连接设备时该栏不出现（按钮为禁用态）。
+
+### 只读边界
+
+- 只用 rockusb **`READ_LBA`**。页面与 Go 核心没有写、擦除、改分区的代码路径（`internal/stateful` 有静态测试守着）。
+- 只读 GPT 与 ext4 的超级块 / 组描述符 / inode / 目录项 / 日志文件数据块；块缓存默认 16 MiB，**不会整读 5 GiB 的 STATE**。
+- 不把镜像或日志上传到网络；数据只在本机内存与浏览器下载目录里。
+- ext4 以只读方式解析、**不回放 journal**；文件系统未干净卸载时页面会给 warning，最后写入的少量内容可能缺失。
+- zip 顶层是 `thoriumos-debug-logs/`，保留相对路径、空目录与符号链接（符号链接以链接目标为内容，并带 symlink 权限位），
+  另有 `thoriumos-debug-logs/EXPORT-INFO.txt` 记录文件/目录/符号链接数、跳过项与原因。
+- 跳过特殊文件（设备节点/FIFO/socket）与超过上限的条目（单文件 256 MiB、总量 1 GiB），跳过项写进报告与 `EXPORT-INFO.txt`。
+
+### 失败时会说什么
+
+| 页面提示 | 含义 / 下一步 |
+|---|---|
+| 没有连接设备 | 先连线并在页面授权 `0x2207` 设备 |
+| 设备处于 MASKROM | `READ_LBA` 在 MASKROM 不可用：关机后 Vol+ 进 LOADER，或先在页面上做 Download Boot |
+| GPT 里找不到可用的 STATE 分区 | 分区表里没有 STATE（也没有唯一的 Linux 数据分区） |
+| STATE 分区里没有可解析的 ext4 文件系统 | 超级块校验失败 / 文件系统损坏；日志里有 detail |
+| STATE 里没有 /thoriumos-debug-logs 目录 | 设备没运行过调试镜像的日志钩子：先刷/启动 P7 或 P7b 调试镜像并点一次会崩溃的应用 |
+| 读取 STATE 分区失败 | USB 超时，或 loader 在 `READ_LBA` 窗口外返回擦除态 `0xCC`（见下） |
+
+> **已知硬件风险（如实说明）**：SIL-515 记录过这块板子的 loader 在 **32 MiB 以上 `READ_LBA` 返回擦除态 `0xCC`**
+> （写入不受影响）。P8 的导出路径**不使用**刷写回读时的 32 MiB 窗口假设；如果真实 loader 在 STATE 所在的
+> 2.9 GiB 处也返回 `0xCC`，页面会在读超级块时直接报「读取 STATE 分区失败 / erase fill」，不会返回一个垃圾 zip。
+> 这一条无法离线确认，需要真机验证。
+
+### 离线验证与审计入口
+
+```bash
+# 1. 构建与全量测试（Go 单测 + JS 单测，原刷机用例全部在内）
+pixi run build
+pixi run test
+
+# 2. 真实 P7b 镜像：GPT 定位 STATE + ext4 解析 + 单文件 sha256（与 debugfs 逐字节一致）
+pixi run logexport -- -image <chromiumos_image.bin> -stat /dev_image/bin/screenfetch
+pixi run logexport -- -image <chromiumos_image.bin> -ls /
+
+# 3. 合成 fixture：-image 指向任意 ext4 镜像（或先 `pixi run test` 生成的临时文件）
+pixi run logexport -- -image <thoriumos-debug-logs.ext4> -base 0 -out logs.zip
+```
+
+- `internal/stateful/realimage_test.go` 在真实 P7b 镜像存在时自动运行（默认路径或 `P7B_IMAGE` 覆盖；不存在则 skip），
+  断言 STATE 位于 LBA 6078464..16564332、ext4 特性/计数与 `dumpe2fs` 一致、`/dev_image/bin/screenfetch`
+  的 sha256 与 `debugfs` 一致、根目录列表一致、镜像里没有 `/thoriumos-debug-logs`（因此报 `no-logs`）。
+- `internal/stateful/stateful_test.go` 用 `mke2fs`（pixi 的 `e2fsprogs`，Linux）生成真实 ext4 fixture，覆盖
+  `/thoriumos-debug-logs/logs/{chrome,ui,system,upstart}`、`crash/`、嵌套目录、空目录、大文件、符号链接，
+  逐字节比对 zip 内容、可复现性、块缓存、错误重试、取消、GPT 标签/类型 GUID/备份头回退与错误分类。
+  旧式间接块（`^extent,^64bit,^metadata_csum`）fixture 另行覆盖间接块路径。
+- `web/app/test/log-export.test.mjs` 用假 core 吐出真实 stored zip，验证 JS 侧分块装配、取消、拒绝、
+  不完整流与各错误 kind 的中英文文案。
+
 ## 传输 trace 与 WRITE_LBA 块大小
 
 页面刷写**不再启用 `WRITE_LBA` 上限探测**（不传 `probeTransferLimit`，也不会为探测多写一次 scratch LBA），

@@ -117,6 +117,22 @@
           </button>
         </div>
 
+        <!-- P8 · read-only debug log export from the STATE partition --------- -->
+        <section id="log-export" class="log-export" hidden aria-labelledby="h-log-export">
+          <div class="log-export-head">
+            <h2 id="h-log-export" class="log-export-title" data-i18n="logexport.heading">Debug logs (read-only)</h2>
+            <button id="btn-export-device-logs" class="btn secondary small" type="button" disabled data-i18n="logexport.action">Export debug logs</button>
+          </div>
+          <p id="log-export-status" class="note" data-i18n="logexport.hint">Reads /thoriumos-debug-logs from the STATE partition over the loader. Read-only: nothing is written to the device and nothing is uploaded.</p>
+          <div id="log-export-progress" class="progress" hidden>
+            <div class="progress-row">
+              <span class="track small"><span id="log-export-bar" class="fill"></span></span>
+              <button id="btn-cancel-log-export" class="btn ghost small" type="button" hidden data-i18n="action.cancel">Cancel</button>
+            </div>
+            <p id="log-export-text" class="progress-text"></p>
+          </div>
+        </section>
+
         <div id="verify-progress" class="progress" hidden>
           <div class="progress-row">
             <span class="progress-label" data-i18n="progress.verify">Verify</span>

@@ -23,7 +23,10 @@ export const MOCK_PRODUCT_ID = 0x350b;
 export const VENDOR_REQUEST_471 = 0x0471;
 export const VENDOR_REQUEST_472 = 0x0472;
 
-const READ_OPS = new Set([0x00, 0x1b, 0x1a, 0xaa, 0x2b]);
+// READ_LBA (0x14) is in the set because the P8 log export reads the STATE
+// partition through it; it is still read-only, so the mock's strict framing
+// checks apply unchanged.
+const READ_OPS = new Set([0x00, 0x1b, 0x1a, 0xaa, 0x2b, 0x14]);
 
 const STALL_MESSAGE = "Failed to execute 'transferOut' on 'USBDevice': A transfer error has occurred.";
 
@@ -58,8 +61,16 @@ function readOnlyData(op) {
 /**
  * createMockHost returns a host object with the same surface as the WebUSB
  * host (see bridge.js), plus a few inspection helpers used by the UI/tests.
+ *
+ * disk optionally serves READ_LBA so the P8 export path can be exercised end
+ * to end (real wasm core + real ext4) without a board:
+ *
+ *   { readLBAs(lba, sectors) -> Uint8Array of exactly sectors*512 bytes }
+ *
+ * Without it, READ_LBA reads return zeroes; the export then fails with the
+ * normal "no STATE partition" classification, which is still a useful demo.
  */
-export function createMockHost({ handle = 'mock:1', onLog = () => {} } = {}) {
+export function createMockHost({ handle = 'mock:1', onLog = () => {}, disk = null } = {}) {
   const state = {
     mode: 'maskrom', // maskrom | loader
     opened: false,
@@ -67,6 +78,7 @@ export function createMockHost({ handle = 'mock:1', onLog = () => {} } = {}) {
     controls: [],
     cbws: [],
     bulkInReads: 0,
+    readLbas: 0,
     modeFlips: 0,
   };
 
@@ -90,6 +102,16 @@ export function createMockHost({ handle = 'mock:1', onLog = () => {} } = {}) {
       bulkOut: 2,
       handle,
     };
+  }
+
+  function readDisk(lba, sectors) {
+    const want = sectors * 512;
+    if (!disk) return new Uint8Array(want);
+    const data = disk.readLBAs(lba, sectors);
+    if (!(data instanceof Uint8Array) || data.byteLength !== want) {
+      throw new Error(`mock: disk returned ${data?.byteLength ?? 0} bytes for READ_LBA ${lba}+${sectors}, want ${want}`);
+    }
+    return data;
   }
 
   function cswFor(tag, status = 0) {
@@ -152,12 +174,27 @@ export function createMockHost({ handle = 'mock:1', onLog = () => {} } = {}) {
       state.cbws.push(Array.from(bytes));
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       if (view.getUint32(0, true) !== CBW_SIGNATURE) throw new Error('mock: bad CBW signature');
-      if (bytes[14] !== 0x06) throw new Error(`mock: unexpected CBWCB length ${bytes[14]}`);
       const op = bytes[15];
+      const cdbLength = op === 0x14 ? 0x0a : 0x06; // READ_LBA carries a 10-byte CDB
+      if (bytes[14] !== cdbLength) throw new Error(`mock: unexpected CBWCB length ${bytes[14]} for op 0x${op.toString(16)}`);
       if (!READ_OPS.has(op)) throw new Error(`mock: opcode 0x${op.toString(16)} is not a read-only command`);
       const tag = view.getUint32(4, true);
       const transferLength = view.getUint32(8, true);
-      state.pending = { tag, op, transferLength, data: readOnlyData(op), sent: false };
+      let payload;
+      if (op === 0x14) {
+        // READ_LBA's CDB is 10 bytes: dwAddress and usLength are big-endian
+        // (EncodeReadLBACBW), unlike the rest of the CBW.
+        const lba = view.getUint32(17, false);
+        const sectors = view.getUint16(22, false);
+        if (transferLength !== sectors * 512) {
+          throw new Error(`mock: READ_LBA transfer length ${transferLength} != ${sectors} sectors`);
+        }
+        state.readLbas += 1;
+        payload = readDisk(lba, sectors);
+      } else {
+        payload = readOnlyData(op);
+      }
+      state.pending = { tag, op, transferLength, data: payload, sent: false };
       return { bytesWritten: bytes.length };
     },
     async bulkIn(devNo, endpoint, length) {
@@ -188,6 +225,7 @@ export function createMockHost({ handle = 'mock:1', onLog = () => {} } = {}) {
         controls: state.controls.length,
         controlLog: state.controls.map((c) => ({ ...c })),
         cbws: state.cbws.map((bytes) => ({ op: bytes[15], length: bytes.length })),
+        readLbas: state.readLbas,
         modes: state.modeFlips,
       };
     },
