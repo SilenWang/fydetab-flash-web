@@ -79,6 +79,11 @@ P9 在页面上、紧挨着 P8 增加两个只读入口：
 5. 在刷了 **P9 调试镜像** 的平板上点 **读取低 LBA 转储**（LBA/扇区留空 = 自动扫描）；
 6. 浏览器保存 `thoriumos-lbdump.tar.gz`，回传即可。
 
+> **首轮可能只有小文件**：初步落点（LBA 34..63）只有 15,360 字节，payload 上限 14,848 字节，体积大的
+> `logs/chrome/chrome` 会被优先级丢弃，首轮通常只拿到 `logs/ui/ui.LATEST`、`logs/system/messages`、
+> `logs/system/status.txt`（丢弃清单在包内 `LBDUMP-INFO.txt`）。这是预期行为，不代表 P9 无效：先用
+> `thoriumos-diag.json` 确认真机 GPT 窗口内更大的空闲区间/定稿落点，再取一次。
+
 只读是结构性的：页面只发 `READ_LBA` 与只读信息命令，不写 eMMC、不碰 GitHub Pages（只本地 `pixi run dev`）、
 不上传任何数据。
 

@@ -84,6 +84,12 @@ P9 adds two read-only entries to the page, next to the P8 export:
 5. On a tablet booted with the **P9 debug image**, click **Read low-LBA dump** (LBA/sector fields empty = scan).
 6. The browser saves `thoriumos-lbdump.tar.gz` — send that file back.
 
+> **The first capture may only hold small files.** The preliminary region (LBA 34..63) is 15,360 bytes, so the
+> payload cap is 14,848 bytes and the large `logs/chrome/chrome` is dropped by priority; the first dump usually
+> carries only `logs/ui/ui.LATEST`, `logs/system/messages`, `logs/system/status.txt` (the drop list is in
+> `LBDUMP-INFO.txt` inside the archive). That is expected and does not mean P9 failed: use `thoriumos-diag.json`
+> to finalise the placement from the board's real GPT, then take one more capture.
+
 Read-only by construction: the page only issues `READ_LBA` and read-only info commands; it never writes the eMMC,
 never touches GitHub Pages (local `pixi run dev` only) and uploads nothing.
 

@@ -55,6 +55,9 @@ diag = "go run ./cmd/diag"
 lbdump = "go run ./cmd/lbdump"
 # P9: cross-build the on-device collector installed in the debug image.
 p9-collector = "bash tools/build-p9-collector.sh"
+# P9: offline self-test of the collector + reader against a synthetic GPT disk
+# (only LBA 34..63 free) with the loader's 32 MiB read window modelled.
+p9-selftest = "bash tools/p9-selftest.sh"
 
 [dependencies]
 go = ">=1.22"
