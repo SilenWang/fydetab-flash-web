@@ -122,6 +122,119 @@ pixi run logexport -- -image <thoriumos-debug-logs.ext4> -base 0 -out logs.zip
 - `web/app/test/log-export.test.mjs` 用假 core 吐出真实 stored zip，验证 JS 侧分块装配、取消、拒绝、
   不完整流与各错误 kind 的中英文文案。
 
+## Loader 读窗口诊断与低 LBA 转储（P9，只读）
+
+### 为什么要多这一步
+
+这块板子的 loader 只能读回 eMMC 的前 **32 MiB**：`READ_LBA` 在 `0x10000`（32 MiB）及以上返回擦除态 `0xCC`，
+写入不受影响（SIL-515 真机记录）。P8 的 STATE 导出在真机失败，是因为设备 STATE 在 LBA 11542592（≈5.9 GiB），
+落在读窗口外；同时设备 GPT 是工厂表（STATE 232 GiB、type GUID 也不是 `0fc63daf-…`），与 P7b 出包镜像的
+GPT（STATE 5 GiB，LBA 6078464..16564332）不同——刷机路径按 parameter 写分区，不重写 GPT。
+
+所以 P9 做两件事：先把真机读窗口与完整 GPT **测出来**；再把日志放进**读得回来的低 LBA 区间**。
+
+### 你要做的（≤6 步）
+
+1. 平板**关机**，用平时刷机的 USB-C 数据线连到 Mac / PC。
+2. 按住 **Vol+**，点一下 **电源**，进入 LOADER。
+3. `pixi run dev` 后 Chrome 打开 `http://localhost:5174/app/`，授权 `0x2207` 设备。
+4. 页面「**Loader 读窗口诊断（只读）**」一栏点 **运行只读诊断**：浏览器保存 **`thoriumos-diag.json`**
+   （读边界、`READ_CAPABILITY` 位、长度测试、完整 GPT、窗口内空闲区间、建议转储区间）。
+5. 在刷了 **P9 调试镜像** 的平板上点 **读取低 LBA 转储**；`转储 LBA`/`扇区数` 留空即自动扫描前 32 MiB
+   （填 `34` 或 `0x22` 等则只读指定位置）。
+6. 读取完成后浏览器保存 **`thoriumos-lbdump.tar.gz`**，回传即可。
+
+### 诊断报告里有什么
+
+`pixi run p9-diag` / 页面「运行只读诊断」跑的是同一套 Go 代码（`internal/gptdump` + `internal/diag`）：
+
+- **探测点**：MBR/GPT 头/分区项、`first-usable`(0x22)、uboot(0x40)、`resource`(0x6004)、KERN-A(0xe040 / 0x11000)、
+  窗口边缘 `0xffff` 与 `0x10000`/`0x10001`、`0x20000`、P7b 镜像 STATE(0x5cc000)、真机 STATE(0xb02040)。
+  每点分类为 `data` / `all-zero` / `all-ff` / `erase-fill` / `error`，带 sha256 与前 16 字节。
+  **`all-zero` 仍是可读**：只有 `0xCC`/错误才算窗口外。
+- **窗口边界**：从起点指数探测 + 二分出第一个不可读 LBA；`lengthTests` 再测同一位置 1/8/64/128/256 扇区与
+  跨边界读取，回答「限制是按次传输还是绝对地址」。
+- **能力位**：`READ_CAPABILITY` 的 8 字节与 `DirectLBA` / `VendorStore` / `First4MAccess` / `ReadLBA` / `NewIDB`，
+  以及 `TestUnitReady`。
+- **完整 GPT**：主表（CRC 不过则回退备份表）、全部非空分区项（名字、type/unique GUID、LBA 范围、字节数、
+  是否落在窗口内）、窗口内空闲区间，并提示跨越窗口或越界的分区。
+
+### 低 LBA 转储容器与写入端
+
+P9 调试镜像 = P7b 调试镜像 + `chromeos-base/thoriumos-lbdump`（`USE=thoriumos_lbdump`，只进调试镜像，
+发布镜像 closure 不含它）。开机后由 `/usr/sbin/thoriumos-lbdump.sh` 拉起 `/usr/sbin/thoriumos-lbdump`：
+
+1. 读**设备自己的 GPT**（不是出包镜像的 GPT），在 32 MiB 窗口内找**最大的未分配区间**；
+   LBA 0..33（MBR / GPT 头 / 分区项）永不作为候选，任何分区覆盖的扇区也不会被写。
+2. 把 `/mnt/stateful_partition/thoriumos-debug-logs/` 按优先级打包成 gzip+tar
+   （顺序：`logs/chrome/chrome`、`logs/ui/ui.LATEST`、`logs/system/messages`、`system.txt`、`dmesg.log`、
+   `status.txt`、`lsmod.txt`、`crash/`、其余）；装不下就**丢最不重要的文件**（不越界），丢弃清单写进
+   `LBDUMP-INFO.txt`。
+3. 原始写入容器：512 字节头（magic `THORLBD1`、版本、flags、payload 长度、payload sha256、区间容量、
+   时间戳、build tag、头 CRC32）+ payload。写后回读校验 sha256；内容没变化时跳过重复写入。
+   没有 GPT / 没有空闲区间 / 没有日志 / 写失败都只是记状态（`<state-dir>/lbdump-status.json` 与
+   `/var/log/thoriumos-lbdump.log`），不影响启动。
+
+**落点可配置**：镜像内 `/etc/thoriumos-lbdump.conf` 的 `LBDUMP_LBA`/`LBDUMP_SECTORS` 留空 = 开机按设备 GPT
+自动推导；填值则固定落点。读取端（页面 / `pixi run lbdump`）的 `lba` 留空 = 扫描前 32 MiB，填值 = 只读该
+LBA。`LBDUMP_MAX_BYTES` 默认 8 MiB。
+
+> **初步默认值，待真机定稿**：P7b 出包镜像的 GPT 在 32 MiB 窗口内唯一的空闲区间是 **LBA 34..63
+> （30 扇区 = 15360 字节）**（LBA 64..65599 是 RWFW 分区），按它推导的默认落点就是这里；空间很小，
+> 只能装下少量日志。**最终落点待用户真机 GPT dump（`thoriumos-diag.json`）确认后定稿**；如果真机 GPT
+> 在窗口内有大空闲区间，采集器会自动选它，无需改镜像。
+
+### 读取端（只读）
+
+- 页面「读取低 LBA 转储」与 `pixi run lbdump` 用同一套 `internal/lbdump` 代码：扫描或按 LBA 读头 →
+  校验 magic/版本/头 CRC → 流式读 payload 并校验 sha256 → 交给页面按块组装成 `thoriumos-lbdump.tar.gz`。
+- **只读是结构性的**：读取端只调用 `READ_LBA`（`internal/diag`、`internal/gptdump`、`internal/lbdump` 的
+  读路径与 `cmd/wasm/p9.go`/`web/app/p9.js` 有静态测试 `TestP9ReaderSourcesNeverWrite` 守着）；真正写设备
+  的只有镜像里的 `cmd/lbdumpd`（`internal/lbdump/write.go`）。
+- 不写 eMMC、不回放 journal、不上传；`pixi run dev` 只监听本地 `http://localhost:5174/app/`，不涉及
+  GitHub Pages 或任何部署 workflow。
+
+### 失败时会说什么
+
+| 页面提示 | 含义 / 下一步 |
+|---|---|
+| 没有连接设备 / 设备处于 MASKROM | 同 P8：授权 `0x2207`，或关机按住 Vol+ 点电源进 LOADER |
+| `READ_LBA` 失败（device-read） | USB 超时或传输错误；换线/重试，或先跑诊断看窗口边界 |
+| 前 32 MiB 里没有找到 P9 低 LBA 转储（no-dump） | 设备是否刷了 P9 调试镜像并在 `/mnt/stateful_partition/thoriumos-debug-logs/` 有日志 |
+| 转储头/sha256 校验失败（dump-corrupt） | 容器被覆盖或写入中断；重跑诊断看该区间是否仍是 GPT 空闲 |
+| 转储内容不完整（dump-truncated） | payload 比头声明的短 |
+| 不支持的转储版本（dump-unsupported） | 容器版本高于本工具 |
+| 前 32 MiB 内没有足够大的 GPT 空闲区间（no-free-region） | 真机 GPT 没有窗口内空闲区；以真机 GPT dump 为准再定方案 |
+| GPT 校验失败（gpt-corrupt / no-gpt） | 设备 GPT 读不到或 CRC 不符，拒绝猜测转储区间 |
+
+### 离线验证与审计入口
+
+```bash
+# 1. 构建与全量测试（新增 P9 Go/JS 单测与 mock 32 MiB 窗口的 worker 端到端）
+pixi run build
+pixi run test
+
+# 2. P9 离线自测：合成 GPT 盘（仅 LBA 34..63 空闲）→ 采集器打包/写入/回读校验 → lbdump 读取解包
+pixi run p9-selftest
+
+# 3. 真实 P7b 镜像：完整 GPT dump + 窗口内空闲区间（只读）
+pixi run diag -- -image <chromiumos_image.bin> -probe
+
+# 4. 从镜像/合成盘读低 LBA 转储（-lba 34 指定位置；不带 -lba 则扫描前 32 MiB）
+pixi run lbdump -- -image <disk.img> -lba 34 -out logs.tar.gz
+```
+
+- `internal/gptdump/gptdump_test.go`：主表解析、CRC 损坏回退备份表、无表报错、重叠分区不扩大空闲区间、空闲区间计算。
+- `internal/diag/diag_test.go`：32 MiB 边界二分、`0xCC`/全零/全 FF/数据分类、跨边界长度测试、无窗口设备。
+- `internal/lbdump/lbdump_test.go`：容器往返、扫描定位、无转储/损坏/截断/不支持版本分类、GPT 推区间、
+  紧缩时按优先级丢弃并写清单、固定时钟可复现；`boundary_test.go` 静态断言读路径不出现写原语。
+- `web/app/test/p9.test.mjs`：JS 模块（LBA 输入解析、错误 kind 文案、分块装配、不完整流）。
+- `web/app/test/p9-worker.test.mjs`：真实 wasm 核心 + mock rockusb 盘（≥32 MiB 返回 `0xCC`）端到端跑诊断
+  （边界 `0xffff`→`0x10000`、能力位、GPT 空闲区间 `34..63`、建议区间）与转储读取（扫描/指定 LBA/篡改报错），
+  并断言全程只有只读 opcode（`0x00/0x14/0x1a/0x1b/0xaa/0x2b`）。
+- 镜像侧离线/构建验证记录在 `/mnt/openfyde/patches/thoriumos-p9/`（`README.md`、`validation.md`、`MANIFEST.txt`、
+  `SHA256SUMS`、`scripts/p9_check.sh`）。
+
 ## 传输 trace 与 WRITE_LBA 块大小
 
 页面刷写**不再启用 `WRITE_LBA` 上限探测**（不传 `probeTransferLimit`，也不会为探测多写一次 scratch LBA），

@@ -56,6 +56,38 @@ Wi-Fi 都不通时，可以在 **Loader 模式**直接只读导出：
 不写 eMMC、不需要先选镜像、不上传任何数据；只读边界、失败提示与离线验证见
 [usage-web.md](docs/usage-web.md#导出调试日志只读loader-模式)。
 
+## Loader 读窗口诊断与低 LBA 转储（只读，P9）
+
+这块板子的 loader 读不全 eMMC：`READ_LBA` 在 **32 MiB 以上返回擦除态 `0xCC`**，而写入不受影响（SIL-515）。
+stateful 日志在 `/mnt/stateful_partition/thoriumos-debug-logs/`，远在窗口之外，所以 P8 真机读 STATE 时
+直接报 `erase fill 0xCC`。
+
+P9 在页面上、紧挨着 P8 增加两个只读入口：
+
+- **运行只读诊断**：在窗口边界内外探测 `READ_LBA`、二分出精确边界、检查读取长度是否影响结果、读取
+  `READ_CAPABILITY`（DirectLBA / First-4M / ReadLBA），并 dump **设备完整 GPT**（工厂表与出包镜像不同：
+  设备 STATE 是 232 GiB，不是 5 GiB）。报告下载为 `thoriumos-diag.json`。
+- **读取低 LBA 转储**：P9 调试镜像把最有用的日志打成小容器，原始写入**前 32 MiB 内 GPT 证明空闲的区间**；
+  页面扫描该窗口（或按指定 LBA 读取），校验 magic + sha256，下载 `thoriumos-lbdump.tar.gz`。
+
+### 你要做的（≤6 步）
+
+1. 平板关机，用刷机那根 USB-C 数据线连电脑；
+2. 按住 **Vol+** 点一下 **电源** 进 LOADER；
+3. `pixi run dev` 后打开 `http://localhost:5174/app/`，授权 `0x2207` 设备；
+4. 点 **运行只读诊断**，保存 `thoriumos-diag.json`（里面就是真机读边界与完整分区表）；
+5. 在刷了 **P9 调试镜像** 的平板上点 **读取低 LBA 转储**（LBA/扇区留空 = 自动扫描）；
+6. 浏览器保存 `thoriumos-lbdump.tar.gz`，回传即可。
+
+只读是结构性的：页面只发 `READ_LBA` 与只读信息命令，不写 eMMC、不碰 GitHub Pages（只本地 `pixi run dev`）、
+不上传任何数据。
+
+转储落点目前是**初步值**：P7b 镜像 GPT 在 32 MiB 窗口内唯一的空闲区间只有 LBA 34..63（15360 字节），很小。
+P9 采集器会在开机时按**设备自己的 GPT** 重新推导（窗口内最大的未分配区间，LBA 0..33 永不作为候选），
+镜像内 `/etc/thoriumos-lbdump.conf` 也支持在真机 GPT dump 确认后写死 `LBDUMP_LBA`/`LBDUMP_SECTORS`。
+「最终落点待用户真机 GPT dump 确认后定稿」。细节与离线审计命令见
+[usage-web.md](docs/usage-web.md#loader-读窗口诊断与低-lba-转储p9只读)。
+
 ## 文档
 
 详细文档见 **[docs/README.md](docs/README.md)**（目前均为中文）。

@@ -133,6 +133,33 @@
           </div>
         </section>
 
+        <!-- P9 · loader read-window diagnostics + low-LBA dump (read-only) -- -->
+        <section id="p9-diag" class="log-export" hidden aria-labelledby="h-p9-diag">
+          <div class="log-export-head">
+            <h2 id="h-p9-diag" class="log-export-title" data-i18n="p9.heading">Loader window diagnostics (read-only)</h2>
+            <button id="btn-p9-diag" class="btn secondary small" type="button" disabled data-i18n="p9.diagAction">Run diagnostics</button>
+          </div>
+          <p id="p9-status" class="note" data-i18n="p9.hint">Measures the loader's READ_LBA window, reports READ_CAPABILITY and dumps the device GPT. Read-only.</p>
+          <div class="p9-dump">
+            <label class="p9-field" for="p9-lba">
+              <span data-i18n="p9.lbaLabel">Dump LBA</span>
+              <input id="p9-lba" type="text" autocomplete="off" spellcheck="false" placeholder="auto" data-i18n-placeholder="p9.lbaPlaceholder" />
+            </label>
+            <label class="p9-field" for="p9-sectors">
+              <span data-i18n="p9.sectorsLabel">Sectors</span>
+              <input id="p9-sectors" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="65536" data-i18n-placeholder="p9.sectorsPlaceholder" />
+            </label>
+            <button id="btn-p9-read-dump" class="btn secondary small" type="button" disabled data-i18n="p9.dumpAction">Read low-LBA dump</button>
+          </div>
+          <div id="p9-progress" class="progress" hidden>
+            <div class="progress-row">
+              <span class="track small"><span id="p9-bar" class="fill"></span></span>
+              <button id="btn-cancel-p9" class="btn ghost small" type="button" hidden data-i18n="action.cancel">Cancel</button>
+            </div>
+            <p id="p9-text" class="progress-text"></p>
+          </div>
+        </section>
+
         <div id="verify-progress" class="progress" hidden>
           <div class="progress-row">
             <span class="progress-label" data-i18n="progress.verify">Verify</span>

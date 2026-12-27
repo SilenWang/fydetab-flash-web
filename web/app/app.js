@@ -41,6 +41,7 @@ import {
 } from './devices.js';
 import { createLogStore } from './logs.js';
 import { failureKey, LOG_ZIP_NAME } from './log-export.js';
+import { DIAG_REPORT_NAME, LBDUMP_NAME, failureKey as p9FailureKey, parseLBA } from './p9.js';
 import { createWakeLock, WAKE_STATUS } from './wake-lock.js';
 import { applyDocument, hasMessage, resolveLocale, setLocale, t } from './i18n.js';
 import { LOGOS } from './brand.js';
@@ -56,7 +57,7 @@ const $ = (id) => document.getElementById(id);
 
 // Displayed in the first log line so a stale browser cache is easy to spot.
 // Must match the service worker cache version in sw.js (checked by pwa.test).
-const APP_VERSION = 'm4b-24';
+const APP_VERSION = 'p9-1';
 
 // `pixi run dev` serves on a loopback host. A service worker there would keep
 // serving cached static files (cache-first) after the local source changed, so
@@ -155,6 +156,18 @@ const ui = {
   logExportText: $('log-export-text'),
   logExportCancel: $('btn-cancel-log-export'),
 
+  // 4 · P9 read-window diagnostics and low-LBA dump (read-only)
+  p9Row: $('p9-diag'),
+  p9DiagButton: $('btn-p9-diag'),
+  p9Status: $('p9-status'),
+  p9Lba: $('p9-lba'),
+  p9Sectors: $('p9-sectors'),
+  p9ReadDumpButton: $('btn-p9-read-dump'),
+  p9Progress: $('p9-progress'),
+  p9Bar: $('p9-bar'),
+  p9Text: $('p9-text'),
+  p9Cancel: $('btn-cancel-p9'),
+
   // 4 · log
   logLines: $('log-lines'),
   logCount: $('log-count'),
@@ -227,6 +240,16 @@ const state = {
   ufProgress: 0,
   // P8: one read-only export at a time; the numbers are what the progress line
   // renders (bytes read from the device, not bytes in the zip).
+  // P9: loader read-window diagnostics + low-LBA debug dump.
+  p9: {
+    diagRunning: false,
+    dumpRunning: false,
+    phase: '',
+    percent: 0,
+    bytesDone: 0,
+    bytesTotal: 0,
+    current: 0,
+  },
   logExport: {
     running: false,
     phase: '',
@@ -479,6 +502,22 @@ function onWorkerMessage(event) {
     case 'log-export-cancel':
       // Acknowledgement only: the running export reports its own end through
       // log-export-result (ok:false, kind 'cancelled').
+      settle(msg);
+      break;
+    case 'p9-event':
+      renderP9Event(msg);
+      break;
+    case 'p9-diag-result':
+      settle(msg);
+      applyP9DiagResult(msg.result);
+      break;
+    case 'p9-lbdump-result':
+      settle(msg);
+      applyP9DumpResult(msg.result);
+      break;
+    case 'p9-lbdump-cancel':
+      // Acknowledgement only: the running read reports its own end through
+      // p9-lbdump-result (ok:false, kind 'cancelled').
       settle(msg);
       break;
     case 'uf-event':
@@ -1676,6 +1715,177 @@ function cancelLogExport() {
 }
 
 // ---------------------------------------------------------------------------
+// P9 · Loader read-window diagnostics and the low-LBA debug dump (read-only)
+// ---------------------------------------------------------------------------
+
+function renderP9() {
+  const p9 = state.p9;
+  const hasDevice = state.deviceRows.length > 0;
+  const running = p9.diagRunning || p9.dumpRunning;
+  const busy = state.busy || state.ufRunning || running || state.logExport.running;
+  ui.p9Row.hidden = !hasDevice;
+  ui.p9DiagButton.disabled = busy || !hasDevice || !state.ready;
+  ui.p9ReadDumpButton.disabled = busy || !hasDevice || !state.ready;
+  ui.p9Lba.disabled = busy || !state.ready;
+  ui.p9Sectors.disabled = busy || !state.ready;
+  ui.p9Progress.hidden = !running;
+  ui.p9Cancel.hidden = !p9.dumpRunning;
+  ui.p9Cancel.disabled = !p9.dumpRunning;
+  if (!running) return;
+  const percent = Math.max(0, Math.min(100, p9.percent ?? 0));
+  ui.p9Bar.style.width = `${percent.toFixed(1)}%`;
+  ui.p9Text.textContent = p9ProgressText(p9);
+}
+
+function p9ProgressText(p9) {
+  if (p9.phase === 'scan') {
+    return t('p9.scanProgress', {
+      percent: (p9.percent ?? 0).toFixed(1),
+      lba: `0x${(p9.current ?? 0).toString(16)}`,
+      read: formatBytes(p9.bytesDone ?? 0),
+    });
+  }
+  return t('p9.readProgress', {
+    percent: (p9.percent ?? 0).toFixed(1),
+    done: formatBytes(p9.bytesDone ?? 0),
+    total: formatBytes(p9.bytesTotal ?? 0),
+  });
+}
+
+function renderP9Event(msg) {
+  const payload = msg.payload ?? {};
+  if (msg.kind === 'event') {
+    const level = payload.level === 'warn' ? 'warn' : payload.level === 'error' ? 'error' : 'info';
+    log.add(level, 'logs', payload.message);
+    return;
+  }
+  if (msg.kind !== 'progress') return;
+  const p9 = state.p9;
+  p9.phase = payload.phase ?? p9.phase;
+  if (typeof payload.percent === 'number') p9.percent = payload.percent;
+  if (typeof payload.bytesDone === 'number') p9.bytesDone = payload.bytesDone;
+  if (typeof payload.bytesTotal === 'number') p9.bytesTotal = payload.bytesTotal;
+  if (typeof payload.current === 'number') p9.current = payload.current;
+  renderP9();
+}
+
+function readP9RegionInputs() {
+  const lba = parseLBA(ui.p9Lba.value);
+  if (lba === undefined) {
+    setBanner(t('p9.invalidLba'), 'warn');
+    return null;
+  }
+  const sectors = parseLBA(ui.p9Sectors.value);
+  if (sectors === undefined) {
+    setBanner(t('p9.invalidSectors'), 'warn');
+    return null;
+  }
+  return { lba: lba ?? 0, sectors: sectors ?? 0 };
+}
+
+async function startP9Diag() {
+  if (state.p9.diagRunning || state.p9.dumpRunning || !state.ready) return;
+  if (state.deviceRows.length === 0) {
+    setBanner(t('p9.noDevice'), 'warn');
+    return;
+  }
+  state.p9 = { diagRunning: true, dumpRunning: false, phase: 'probe', percent: 0, bytesDone: 0, bytesTotal: 0, current: 0 };
+  renderP9();
+  updateButtons();
+  log.info('logs', t('p9.diagStarted'));
+  try {
+    // The sweep probes ~40 LBAs plus the GPT; a minute is already generous,
+    // but a board with a slow link can take longer, so allow ten.
+    await request({ type: 'p9-diag', opts: {} }, { timeoutMs: 600000 });
+  } catch (err) {
+    state.p9.diagRunning = false;
+    log.error('logs', t('p9.failedBanner', { reason: err.message }));
+    setBanner(t('p9.failedBanner', { reason: err.message }), 'error');
+    renderP9();
+    updateButtons();
+  }
+}
+
+async function startP9Dump() {
+  if (state.p9.diagRunning || state.p9.dumpRunning || !state.ready) return;
+  if (state.deviceRows.length === 0) {
+    setBanner(t('p9.noDevice'), 'warn');
+    return;
+  }
+  const region = readP9RegionInputs();
+  if (!region) return;
+  state.p9 = { diagRunning: false, dumpRunning: true, phase: 'scan', percent: 0, bytesDone: 0, bytesTotal: 0, current: 0 };
+  renderP9();
+  updateButtons();
+  log.info('logs', t('p9.dumpStarted', { lba: region.lba > 0 ? `0x${region.lba.toString(16)}` : t('p9.auto') }));
+  try {
+    await request({ type: 'p9-lbdump', opts: region }, { timeoutMs: 1800000 });
+  } catch (err) {
+    state.p9.dumpRunning = false;
+    log.error('logs', t('p9.failedBanner', { reason: err.message }));
+    setBanner(t('p9.failedBanner', { reason: err.message }), 'error');
+    renderP9();
+    updateButtons();
+  }
+}
+
+function applyP9DiagResult(result) {
+  state.p9.diagRunning = false;
+  renderP9();
+  updateButtons();
+  if (result?.ok) {
+    const blob = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' });
+    downloadBinary(DIAG_REPORT_NAME, blob);
+    log.info(
+      'logs',
+      t('p9.diagDone', {
+        partitions: result.gpt?.entries?.length ?? 0,
+        free: formatBytes(result.gpt?.freeBytesInWindow ?? 0),
+        window: formatBytes(result.scan?.boundary?.windowBytes ?? 0),
+      }),
+    );
+    setBanner(t('p9.diagDoneBanner'), 'info');
+    return;
+  }
+  const error = result?.error ?? { kind: 'internal' };
+  const reason = t(p9FailureKey(error.kind));
+  log.error('logs', `${t('p9.failedBanner', { reason })}${error.detail ? ` — ${error.detail}` : ''}`);
+  setBanner(t('p9.failedBanner', { reason }), 'error');
+}
+
+function applyP9DumpResult(result) {
+  state.p9.dumpRunning = false;
+  renderP9();
+  updateButtons();
+  if (result?.ok && result.blob) {
+    downloadBinary(LBDUMP_NAME, result.blob);
+    log.info(
+      'logs',
+      t('p9.dumpDone', {
+        size: formatBytes(result.report?.payloadBytes ?? result.chunkBytes ?? 0),
+        lba: result.location?.lba ?? 0,
+        sha: result.report?.payloadSha256 ?? '',
+      }),
+    );
+    setBanner(t('p9.dumpDoneBanner'), 'info');
+    return;
+  }
+  const error = result?.error ?? { kind: 'internal' };
+  const reason = t(p9FailureKey(error.kind));
+  log.error('logs', `${t('p9.failedBanner', { reason })}${error.detail ? ` — ${error.detail}` : ''}`);
+  setBanner(t('p9.failedBanner', { reason }), 'error');
+  if (error.kind === 'no-dump') {
+    log.warn('logs', t('p9.noDumpHint'));
+  }
+}
+
+function cancelP9() {
+  if (!state.p9.dumpRunning) return;
+  log.warn('logs', t('p9.cancelSent'));
+  request({ type: 'p9-lbdump-cancel' }, { timeoutMs: 15000 }).catch((err) => reportError(err.message));
+}
+
+// ---------------------------------------------------------------------------
 // 4 · Write
 // ---------------------------------------------------------------------------
 
@@ -2059,6 +2269,7 @@ function updateButtons(precomputed) {
   ui.eraseMode.disabled = state.ufRunning;
   ui.eraseConfirm.disabled = state.ufRunning;
   renderLogExport();
+  renderP9();
 
   renderCtaHint(result);
 }
@@ -2329,6 +2540,9 @@ function wireEvents() {
 
   ui.logExportButton.addEventListener('click', startLogExport);
   ui.logExportCancel.addEventListener('click', cancelLogExport);
+  ui.p9DiagButton.addEventListener('click', startP9Diag);
+  ui.p9ReadDumpButton.addEventListener('click', startP9Dump);
+  ui.p9Cancel.addEventListener('click', cancelP9);
   ui.exportLog.addEventListener('click', exportLog);
   ui.toggleLog.addEventListener('click', () => setLogOpen(ui.logBody.hidden));
 

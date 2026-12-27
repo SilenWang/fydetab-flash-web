@@ -17,6 +17,7 @@ import { createMockHost } from './mock-host.js';
 import { CBW_LENGTH, CBW_SIGNATURE, CSW_LENGTH } from './protocol.js';
 import { openZipImage, summarizePackage } from './zip-source.js';
 import { createLogExporter } from './log-export.js';
+import { createP9Engine } from './p9.js';
 
 // WRITE_LBA is deliberately absent from protocol.js's read-only command table;
 // the write path declares its opcode in internal/uf/write.go. worker.js only
@@ -31,6 +32,7 @@ let mock = null;
 let rpcSeq = 0;
 let demoImageCache = null;
 let logExporter = null;
+let p9Engine = null;
 const pendingRpc = new Map();
 
 function post(message, transfer) {
@@ -321,10 +323,16 @@ function logExportCore() {
   return logExporter;
 }
 
+function p9Core() {
+  if (!p9Engine) p9Engine = createP9Engine({ core: globalThis.rk3588 });
+  return p9Engine;
+}
+
 function installHost(mode) {
   // Re-binding the bridge (mode switch) replaces the core's session, so the
   // exporter must be rebuilt around the current globalThis.rk3588.
   logExporter = null;
+  p9Engine = null;
   hostMode = mode;
   if (mode === 'mock') {
     mock = createMockHost({ onLog: log });
@@ -445,6 +453,29 @@ self.onmessage = async (event) => {
       case 'log-export-cancel': {
         if (globalThis.rk3588) logExportCore().cancel();
         post({ type: 'log-export-cancel', id: msg.id, result: { ok: true } });
+        return;
+      }
+      case 'p9-diag': {
+        // P9: read-only READ_LBA window / capability / GPT diagnostics.
+        if (!globalThis.rk3588) throw new Error('core is not ready');
+        const report = await p9Core().runDiag(msg.opts ?? {}, {
+          onEvent: (kind, payload) => post({ type: 'p9-event', id: msg.id, kind, payload }),
+        });
+        post({ type: 'p9-diag-result', id: msg.id, result: report });
+        return;
+      }
+      case 'p9-lbdump': {
+        // P9: read the debug dump the P9 image wrote into the low LBAs.
+        if (!globalThis.rk3588) throw new Error('core is not ready');
+        const result = await p9Core().readDump(msg.opts ?? {}, {
+          onEvent: (kind, payload) => post({ type: 'p9-event', id: msg.id, kind, payload }),
+        });
+        post({ type: 'p9-lbdump-result', id: msg.id, result });
+        return;
+      }
+      case 'p9-lbdump-cancel': {
+        if (globalThis.rk3588) p9Core().cancel();
+        post({ type: 'p9-lbdump-cancel', id: msg.id, result: { ok: true } });
         return;
       }
       case 'close': {

@@ -58,6 +58,41 @@ When ADB, USB sticks and Wi-Fi all fail, the page can read them out over the **L
 Nothing is written to the eMMC, no image has to be selected first, and nothing is uploaded. Read-only boundary,
 failure messages and offline checks: [docs/usage-web.md](docs/usage-web.md) (Chinese).
 
+## Loader read-window diagnostics and the low-LBA dump (read-only)
+
+This loader cannot read the whole eMMC: `READ_LBA` answers **`0xCC` (erase fill) above 32 MiB**, while writes
+work everywhere (SIL-515). The stateful logs live at `/mnt/stateful_partition/thoriumos-debug-logs/`, far outside
+that window, so a later P7b run failed to read STATE with "device returned the erase fill 0xCC".
+
+P9 adds two read-only entries to the page, next to the P8 export:
+
+- **Run diagnostics** — probes `READ_LBA` at the window edge and inside/outside it, binary-searches the exact
+  boundary, tests whether the transfer length matters, reads `READ_CAPABILITY` (DirectLBA / First-4M / ReadLBA),
+  and dumps the **device's full GPT** (the factory table differs from the built image: its STATE is 232 GiB, not
+  5 GiB). The report downloads as `thoriumos-diag.json`.
+- **Read low-LBA dump** — a P9 debug image packs the most useful logs into a small container and writes it raw
+  into a **GPT-free run inside the first 32 MiB**; the page scans that window (or reads a given LBA), verifies
+  magic + sha256, and downloads `thoriumos-lbdump.tar.gz`.
+
+### What to do (≤6 steps)
+
+1. Power the tablet off and connect it with the flashing USB-C cable.
+2. Hold **Vol+** and tap **Power** to enter LOADER.
+3. Run `pixi run dev` and open `http://localhost:5174/app/`, then authorise the `0x2207` device.
+4. Click **Run diagnostics** and keep `thoriumos-diag.json` — it carries the real read boundary and the board's
+   full partition table.
+5. On a tablet booted with the **P9 debug image**, click **Read low-LBA dump** (LBA/sector fields empty = scan).
+6. The browser saves `thoriumos-lbdump.tar.gz` — send that file back.
+
+Read-only by construction: the page only issues `READ_LBA` and read-only info commands; it never writes the eMMC,
+never touches GitHub Pages (local `pixi run dev` only) and uploads nothing.
+
+The dump placement is **preliminary** until the board's own GPT dump is in: on the P7b image's GPT the only free
+run inside 32 MiB is LBA 34..63 (15360 bytes), which is tiny. The P9 collector re-derives the region from the
+device's GPT at boot (largest unallocated run inside the window, LBA 0..33 never a candidate) and the image config
+(`/etc/thoriumos-lbdump.conf`) accepts an explicit `LBDUMP_LBA`/`LBDUMP_SECTORS` once the real dump confirms the
+final location. Details and the offline audit commands: [docs/usage-web.md](docs/usage-web.md) (Chinese).
+
 ## Docs
 
 Detailed docs are currently in Chinese: **[docs/README.md](docs/README.md)**.
