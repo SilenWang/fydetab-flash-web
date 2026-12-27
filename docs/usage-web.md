@@ -54,28 +54,29 @@
 
 > 引导程序（loader）由镜像自带，仓库不分发 Rockchip loader blob，也不联网获取。
 
-## 传输 trace 与 WRITE_LBA 上限探测（真机验证方案 2）
+## 传输 trace 与 WRITE_LBA 上限探测
 
-页面默认行为不变：每次 `WRITE_LBA` 最多 128 扇区（64 KiB），探测关闭。日志里会记录**采样后的
-USB transfer trace**：每条一行（如 `bulk-out RKU_WriteLBA/data 65536 B 4.8 ms`），导出 NDJSON 的
-`meta` 里带 `stage`（`cbw` / `data` / `csw`）、`length`、`durationMs`；同一块的 cbw + data + csw
-总是成组出现。为不超过日志 5000 条的内存上限，trace 按交换自适应采样（约几百条；重试与失败
-传输不丢），日志里会写明保留了多少 / 共多少；导出 header 的 `probe` 与 `transferLimit` 记录本次
-是否开启探测以及最终采用的上限。
+页面每次刷写**默认开启** `WRITE_LBA` 上限探测（不需要任何 URL 参数）：内核先在安全 LBA 试写
+1024 / 512 / 256 扇区并读回校验，采用设备接受的最大块；安全 LBA 自动选择，优先用 32 MiB 读回窗口内
+够大的 item（窗口外的读回按 CSW 成功采用并写 warning），全部被拒时自动回退 128 扇区。真机实测 RK3588
+LOADER 上采用 1024 扇区（512 KiB），写入约 27.7 MiB/s（默认 128 扇区时约 13 MB/s）。CLI 的 `uf`
+仍是显式开启（环境变量 `UF_PROBE_TRANSFER_LIMIT=1`），页面与它互不影响。
 
-验证方案 2（把 `WRITE_LBA` 放宽到 256 / 512 / 1024 扇区）：
+日志里会记录**采样后的 USB transfer trace**：每条一行（如 `bulk-out RKU_WriteLBA/data 524288 B 15.7 ms`），
+导出 NDJSON 的 `meta` 里带 `stage`（`cbw` / `data` / `csw`）、`length`、`durationMs`；同一块的
+cbw + data + csw 总是成组出现。为不超过日志 5000 条的内存上限，trace 按交换自适应采样（约几百条；
+重试与失败传输不丢），日志里会写明保留了多少 / 共多少；导出 header 的 `probe`（固定 `enabled: true`）
+与 `transferLimit` 记录本次采用的传输上限。
 
-1. 本地启动 `pixi run dev`，用浏览器标签页打开
-   `http://localhost:5174/app/?probe=1`（可加 `&probeLba=0x4000` 固定探测
-   用的安全 LBA；不加则由内核挑第一个够大的 item，写完后会被正常写入覆盖）。安装版 PWA 的启动
-   地址不带参数，验证时用标签页打开这个地址即可。
-2. 照常选镜像、授权设备、开始刷写。日志会先写 `WRITE_LBA 上限探测：开启/关闭`，结束后写
-   `WRITE_LBA 传输上限：N 扇区（LBA 0x…，初始 128）` 与 `探测记录：1024 ✓ · …`。
-3. 导出日志（NDJSON），看 `meta.stage` / `length` / `durationMs`：
-   - 对比 `data` 与 `cbw` / `csw` 的耗时：判断 13 MB/s 的瓶颈在数据搬运还是每次交换的应答时延；
-   - 写入期间是否出现 128 / 256 / 512 KiB 的 `WRITE_LBA` `data` 行，以及实际速度。
-4. 探测被拒时内核自动回退到 128 扇区（日志里是 `未通过探测，已回退默认值` 与每个候选的结果），
-   写入路径与默认完全一致。
+怎么看一次刷写的日志：
+
+1. 本地 `pixi run dev`，浏览器打开 `http://localhost:5174/app/`（安装版 PWA 默认同样行为）。
+2. 选镜像、授权设备、开始刷写。日志会写 `WRITE_LBA 上限探测：默认开启（安全区由计划自动选择，优先读回窗口内）`，
+   结束后写 `WRITE_LBA 传输上限：N 扇区（LBA 0x…，初始 128）` 与 `探测记录：1024 ✓ · …`。
+3. 导出日志（NDJSON），看 `meta.stage` / `length` / `durationMs`：1024 扇区时 `data` 约 15–16 ms / 512 KiB
+   （占单次交换耗时约 97%），`cbw` / `csw` 各约 0.2 ms → 瓶颈在数据搬运本身；也能直接看到采用的块大小与实际速度。
+4. 设备拒绝大块时内核自动回退 128 扇区：`探测记录：1024 ✗（…首个不一致偏移…sha256…）· …`、
+   `未通过探测，已回退默认值`，写入路径与默认完全一致。
 
 ## 暗色与窄屏
 

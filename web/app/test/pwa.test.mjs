@@ -218,7 +218,7 @@ test('app.js declares each top-level name once', () => {
   assert.deepEqual(duplicated, [], `app.js declares these names more than once: ${duplicated.join(', ')}`);
 });
 
-test('the page logs per-transfer traces and keeps the WRITE_LBA probe explicit', () => {
+test('the page logs per-transfer traces and probes the WRITE_LBA size by default', () => {
   const app = read('app.js');
   // The write path posts one uf-event per sampled transfer; it must become a
   // log line whose NDJSON meta carries stage + length + durationMs.
@@ -229,15 +229,14 @@ test('the page logs per-transfer traces and keeps the WRITE_LBA probe explicit',
   assert.match(app, /durationMs: t\.durationMs \?\? 0/);
   assert.match(app, /log\.debug\('usb', transferLine\(t\), transferMeta\(t\)\)/);
 
-  // 方案 2 is opt-in: without ?probe=1 no probe option is sent at all, so the
-  // core keeps its 128-sector default.
-  assert.match(app, /const PROBE = parseProbeQuery\(QUERY\)/);
-  assert.match(app, /function probeRunOptions\(\)/);
-  assert.match(app, /if \(!PROBE\.enabled\) return \{\};/);
+  // The probe is the page default: no URL switch, no probeLba parameter, and
+  // every write asks the core for it (the core still falls back to 128).
+  assert.ok(!/parseProbeQuery|probeRunOptions|\bPROBE\b|probeLba/.test(app), 'the probe URL gate is gone');
   assert.match(app, /probeTransferLimit: true/);
-  assert.match(app, /const opts = \{ \.\.\.planOptions\(\), deviceHandle: currentHandle\(\), \.\.\.probeRunOptions\(\) \}/);
-  // The exported NDJSON says which path ran and what the probe adopted.
-  assert.match(app, /probe: \{ enabled: PROBE\.enabled, lba: PROBE\.lba \|\| null \}/);
+  assert.match(app, /const opts = \{ \.\.\.planOptions\(\), deviceHandle: currentHandle\(\), probeTransferLimit: true \}/);
+  assert.match(app, /write\.probeDefault/, 'the log must say the probe is on by default');
+  // The exported NDJSON still records the path and what the probe adopted.
+  assert.match(app, /probe: \{ enabled: true, lba: null \}/);
   assert.match(app, /transferLimit: state\.transferLimit \?\? null/);
 });
 

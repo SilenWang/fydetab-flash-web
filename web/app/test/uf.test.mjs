@@ -93,8 +93,9 @@ test('the wasm core plans and executes a write with the image-embedded loader', 
     const events = [];
     const res = JSON.parse(
       await api.ufRun(
+        // The page's defaults: probe on (no URL switch any more), retries 1.
         demo.source,
-        { mock: true, eraseTail: 'none', noReset: false, chunkSize: 1 << 20 },
+        { mock: true, eraseTail: 'none', noReset: false, chunkSize: 1 << 20, retries: 1, probeTransferLimit: true },
         (kind, payload) => events.push({ kind, payload: JSON.parse(payload) }),
       ),
     );
@@ -139,15 +140,56 @@ test('the wasm core plans and executes a write with the image-embedded loader', 
     assert.ok(stages.includes('data'), 'no data stage in the trace');
     const writeData = traces.filter((t) => t.opName === 'RKU_WriteLBA' && t.stage === 'data');
     assert.ok(writeData.length > 0, 'no WRITE_LBA data stage in the trace');
+    // The page default is the probe: the mock device accepts 1024 sectors and
+    // the run adopts it (with the 128 fallback still available when refused).
+    const limit = res.run.transferLimit;
+    assert.ok(limit, 'the page-default probe must record its outcome');
+    assert.equal(limit.initialSectors, 128);
+    assert.equal(limit.selectedSectors, 1024);
+    assert.equal(limit.fallback, false);
+    assert.equal(limit.attempts[0].sectors, 1024);
+    assert.equal(limit.attempts[0].ok, true);
+    // The automatic scratch LBA is inside the loader's 32 MiB READ_LBA window
+    // (the demo plan's STATE start, 0x6800), never the window's far side.
+    assert.equal(limit.lba, 0x6800);
+    assert.ok(limit.lba + 1024 <= 0x10000, `probe LBA 0x${limit.lba.toString(16)} is outside the read window`);
     assert.ok(
-      writeData.every((t) => t.length <= 128 * 512),
-      'the default path must keep the 128-sector (64 KiB) WRITE_LBA ceiling',
+      writeData.every((t) => t.length <= 1024 * 512),
+      'the adopted 1024-sector (512 KiB) ceiling must bound every WRITE_LBA data stage',
     );
-    // Default path: no probe, so the report carries no TransferLimit at all.
-    assert.equal(res.run.transferLimit, undefined, 'the probe must stay off by default');
+    assert.ok(
+      writeData.some((t) => t.length === 1024 * 512),
+      'the 1024-sector probe write must appear in the trace',
+    );
     // The page's default retry budget matches the CLI's --retries=1, so a
     // timed-out or transiently interrupted transfer gets one extra attempt.
     assert.equal(res.run.retries, 1);
+  });
+
+  await t.test('the core default without the page probe option stays at 128 sectors', async () => {
+    // internal/uf and the CLI keep their opt-in default: no probe option means
+    // the 128-sector ceiling and no TransferLimit report.
+    const api = await bootCore();
+    const demo = await demoImage(api);
+    const events = [];
+    const res = JSON.parse(
+      await api.ufRun(
+        demo.source,
+        { mock: true, eraseTail: 'none', chunkSize: 1 << 20 },
+        (kind, payload) => events.push({ kind, payload: JSON.parse(payload) }),
+      ),
+    );
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.run.transferLimit, undefined, 'the core default must stay off until asked');
+    const writeData = events
+      .filter((e) => e.kind === 'trace')
+      .map((e) => e.payload)
+      .filter((t) => t.opName === 'RKU_WriteLBA' && t.stage === 'data');
+    assert.ok(writeData.length > 0);
+    assert.ok(
+      writeData.every((t) => t.length <= 128 * 512),
+      'without the probe option the 128-sector (64 KiB) ceiling applies',
+    );
   });
 
   await t.test('startItem resumes at that item and skips the ones before it', async () => {
@@ -173,7 +215,7 @@ test('the wasm core plans and executes a write with the image-embedded loader', 
     assert.match(bad.error, /no-such-item|not in the plan/);
   });
 
-  await t.test('the WRITE_LBA limit probe is explicit and reports what it adopted', async () => {
+  await t.test('the WRITE_LBA limit probe reports what it adopted and is visible in the trace', async () => {
     const api = await bootCore();
     const demo = await demoImage(api);
     const events = [];
@@ -204,7 +246,7 @@ test('the wasm core plans and executes a write with the image-embedded loader', 
     assert.ok(adopted.durationMs >= 0);
   });
 
-  await t.test('an explicit probeLba is honoured and an out-of-range one is refused', async () => {
+  await t.test('an explicit probeLba option is honoured and an out-of-range one is refused', async () => {
     const api = await bootCore();
     const demo = await demoImage(api);
     const ok = JSON.parse(
