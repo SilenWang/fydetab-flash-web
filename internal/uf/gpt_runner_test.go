@@ -253,6 +253,59 @@ func TestRunSkipsParameterCopiesOverDataItWillNotWrite(t *testing.T) {
 	}
 }
 
+// A TYPE: GPT image follows official GetParameterGptFlag -> RKA_Gpt_Download:
+// only the primary/backup GPT are written, and the 8 parameter copies are
+// skipped so they cannot overwrite the uboot partition head before uboot is
+// rewritten. A non-GPT image keeps writing the 8 copies (the test above).
+func TestRunSkipsParameterCopiesForGPTImages(t *testing.T) {
+	layout := newTestLayout(t)
+	plan := layout.plan(t)
+	layout.setPartitionsWithType(t, plan, fixturePartitions(), true)
+	conn := NewSimConnector(testSimConfig(plan))
+
+	rep, err := runPlan(t, plan, layout, conn, gptOptions())
+	if err != nil {
+		t.Fatalf("run: %v (report %+v)", err, rep)
+	}
+	if plan.GPT.Parameter.Copies != 0 || len(plan.GPT.Parameter.Replicas()) != 0 {
+		t.Fatalf("GPT parameter plan = %+v, want no copies", plan.GPT.Parameter)
+	}
+	if rep.GPT == nil || !rep.GPT.Verified {
+		t.Fatalf("GPT report = %+v, want verified primary/backup GPT", rep.GPT)
+	}
+	if rep.Parameter == nil || rep.Parameter.Copies != 0 || rep.Parameter.Written != 0 || rep.Parameter.Bytes != 0 {
+		t.Fatalf("parameter report = %+v, want zero copies written", rep.Parameter)
+	}
+	// Neither the parameter copy area nor the uboot head at LBA 0x4000 may be
+	// touched; the payload targets in the fixture are 0x1000 and 0x8000.
+	for _, w := range conn.Last().Writes() {
+		end := uint64(w.LBA) + uint64(w.Sectors)
+		for _, replica := range []uint64{0x2000, 0x2800, 0x3000, 0x3800, 0x4000, 0x4800, 0x5000, 0x5800} {
+			if uint64(w.LBA) < replica+4 && replica < end {
+				t.Fatalf("write %+v touched parameter replica area LBA 0x%x", w, replica)
+			}
+		}
+	}
+	for _, lba := range []uint32{0x2000, 0x4000, 0x5800} {
+		got, err := conn.FlashAt(lba, 16)
+		if err != nil {
+			t.Fatalf("read LBA 0x%x: %v", lba, err)
+		}
+		if !bytes.Equal(got, make([]byte, 16)) {
+			t.Fatalf("flash at LBA 0x%x was modified on a TYPE: GPT image", lba)
+		}
+	}
+	// And the table itself really landed (LBA 0 is the protective MBR, the
+	// GPT header follows at LBA 1).
+	wantPrimary, err := conn.FlashAt(1, 8)
+	if err != nil {
+		t.Fatalf("read primary GPT: %v", err)
+	}
+	if string(wantPrimary) != "EFI PART" {
+		t.Fatalf("primary GPT header = %q", wantPrimary)
+	}
+}
+
 // A parameter entry without a reserved area cannot be placed; the plan refuses
 // before any device is opened.
 func TestPlanWithoutParameterGeometryIsRejected(t *testing.T) {

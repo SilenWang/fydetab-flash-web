@@ -54,29 +54,29 @@
 
 > 引导程序（loader）由镜像自带，仓库不分发 Rockchip loader blob，也不联网获取。
 
-## 传输 trace 与 WRITE_LBA 上限探测
+## 传输 trace 与 WRITE_LBA 块大小
 
-页面每次刷写**默认开启** `WRITE_LBA` 上限探测（不需要任何 URL 参数）：内核先在安全 LBA 试写
-1024 / 512 / 256 扇区并读回校验，采用设备接受的最大块；安全 LBA 自动选择，优先用 32 MiB 读回窗口内
-够大的 item（窗口外的读回按 CSW 成功采用并写 warning），全部被拒时自动回退 128 扇区。真机实测 RK3588
-LOADER 上采用 1024 扇区（512 KiB），写入约 27.7 MiB/s（默认 128 扇区时约 13 MB/s）。CLI 的 `uf`
-仍是显式开启（环境变量 `UF_PROBE_TRANSFER_LIMIT=1`），页面与它互不影响。
+页面刷写**不再启用 `WRITE_LBA` 上限探测**（不传 `probeTransferLimit`，也不会为探测多写一次 scratch LBA），
+默认使用上游 **128 扇区（64 KiB）** 单次写入，和官方 `upgrade_tool` 不额外做探测写的行为一致；官方在
+`RKU_TestDeviceReady` 后按 CSW residue 的 shift 协商 `16 KiB << shift` 块大小（不会低于 128 扇区，clamp 到
+CBW 上限）的路径已在核心里实现，页面沿用该协商结果。内核仍保留显式探测能力（CLI 环境变量
+`UF_PROBE_TRANSFER_LIMIT=1`，开启后试写 1024 / 512 / 256 扇区并回退 128）。
 
-日志里会记录**采样后的 USB transfer trace**：每条一行（如 `bulk-out RKU_WriteLBA/data 524288 B 15.7 ms`），
+日志里会记录**采样后的 USB transfer trace**：每条一行（如 `bulk-out RKU_WriteLBA/data 65536 B 8.2 ms`），
 导出 NDJSON 的 `meta` 里带 `stage`（`cbw` / `data` / `csw`）、`length`、`durationMs`；同一块的
 cbw + data + csw 总是成组出现。为不超过日志 5000 条的内存上限，trace 按交换自适应采样（约几百条；
-重试与失败传输不丢），日志里会写明保留了多少 / 共多少；导出 header 的 `probe`（固定 `enabled: true`）
-与 `transferLimit` 记录本次采用的传输上限。
+重试与失败传输不丢），日志里会写明保留了多少 / 共多少；导出 header 的 `probe`（固定 `enabled: false`）
+与 `transferLimit` 记录本次是否采用过探测上限（页面默认 `null`）。
 
 怎么看一次刷写的日志：
 
 1. 本地 `pixi run dev`，浏览器打开 `http://localhost:5174/app/`（安装版 PWA 默认同样行为）。
-2. 选镜像、授权设备、开始刷写。日志会写 `WRITE_LBA 上限探测：默认开启（安全区由计划自动选择，优先读回窗口内）`，
-   结束后写 `WRITE_LBA 传输上限：N 扇区（LBA 0x…，初始 128）` 与 `探测记录：1024 ✓ · …`。
-3. 导出日志（NDJSON），看 `meta.stage` / `length` / `durationMs`：1024 扇区时 `data` 约 15–16 ms / 512 KiB
-   （占单次交换耗时约 97%），`cbw` / `csw` 各约 0.2 ms → 瓶颈在数据搬运本身；也能直接看到采用的块大小与实际速度。
-4. 设备拒绝大块时内核自动回退 128 扇区：`探测记录：1024 ✗（…首个不一致偏移…sha256…）· …`、
-   `未通过探测，已回退默认值`，写入路径与默认完全一致。
+2. 选镜像、授权设备、开始刷写。日志里每次写入按 128 扇区（64 KiB）分块，不再出现探测写与
+   `WRITE_LBA 上限探测` 日志行。
+3. 导出日志（NDJSON），看 `meta.stage` / `length` / `durationMs`：默认路径 `data` 块长度为 65536 B，
+   能直接看到实际速度与块大小；若显式启用探测，改看 `探测记录` 与 `transferLimit`。
+4. 如果以后显式启用探测且设备拒绝大块，内核会自动回退 128 扇区：
+   `探测记录：1024 ✗（…首个不一致偏移…sha256…）· …`、`未通过探测，已回退默认值`。
 
 ## 暗色与窄屏
 

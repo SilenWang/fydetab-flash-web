@@ -202,7 +202,6 @@ export default {
   'write.title.done': 'Flashing done',
   'write.resuming': 'Resuming at {item}: completed items are skipped and this item is rewritten from its start',
   'write.resumeNext': 'The write stopped at {item}: after reconnecting and re-authorising, press “Start flashing” again and it resumes there (completed items are not rewritten)',
-  'write.probeDefault': 'WRITE_LBA limit probe: on by default (safe LBA chosen from the plan, inside the read window first)',
   'write.transferLimit': 'WRITE_LBA transfer limit: {selected} sectors (LBA 0x{lba}, initial {initial})',
   'write.transferLimitFallback': ', probe rejected, fell back to the default',
   'write.probeAttempts': 'Probe record: {attempts}',

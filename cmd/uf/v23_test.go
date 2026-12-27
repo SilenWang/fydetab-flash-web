@@ -122,20 +122,19 @@ func TestV23DryRunPlan(t *testing.T) {
 	if parm == nil {
 		t.Fatal("the plan has no parameter write")
 	}
-	if parm.Copies != 8 {
-		t.Errorf("parameter copies = %d, want 8", parm.Copies)
+	// The official v23 parameter is TYPE: GPT: only the primary/backup GPT are
+	// written, no parameter replicas (RKA_Gpt_Download).
+	if !parm.GPT {
+		t.Error("the v23 parameter must be parsed as TYPE: GPT")
 	}
-	if got, want := parm.Replicas[0].LBA, uint64(0x2000); got != want {
-		t.Errorf("first parameter copy at LBA 0x%x, want 0x%x", got, want)
-	}
-	if got, want := parm.Replicas[1].LBA-parm.Replicas[0].LBA, uint64(0x800); got != want {
-		t.Errorf("parameter copy stride = 0x%x, want 0x%x", got, want)
+	if parm.Copies != 0 || len(parm.Replicas) != 0 {
+		t.Errorf("parameter copies = %d (%d replicas), want 0 for a TYPE: GPT image", parm.Copies, len(parm.Replicas))
 	}
 	if !parm.CRCOK {
 		t.Error("the parameter block's checksum does not verify")
 	}
-	if want := rep.IDBBytes + tableBytes + parm.TotalBytes(); gptStage.Bytes != want {
-		t.Errorf("gpt stage = %d bytes, want %d (IDB + table + parameter copies)", gptStage.Bytes, want)
+	if want := rep.IDBBytes + tableBytes; gptStage.Bytes != want {
+		t.Errorf("gpt stage = %d bytes, want %d (IDB + table, no parameter copies)", gptStage.Bytes, want)
 	}
 	// The payload is untouched by this stage: 7.79 GiB stays 7.79 GiB.
 	if rep.TotalBytes < 8_300_000_000 || rep.TotalBytes > 8_400_000_000 {

@@ -374,10 +374,12 @@ func (emptyBridge) Open(int, string) (rockusb.Transport, error) {
 }
 func (emptyBridge) Close(int) error { return nil }
 
-// SIL-515 started with the board already in LOADER. The old MaskromFirst path
-// failed the first Open in that state, so the runner never reached
-// bootIfNeeded and "already in Loader, skip Download Boot" was unreachable.
-func TestBridgeConnectorStartsFromLoaderWithoutDownloadBoot(t *testing.T) {
+// SIL-515 started with the board already in LOADER. Since SIL-1389 a LOADER
+// start also runs Download Boot first (official upgrade_tool treats
+// bcdUSB=0x0200 as MASKROM and loads the image's own loader), so the bridge
+// must open the LOADER device, send 0x0471/0x0472, wait for re-enumeration and
+// only then write.
+func TestBridgeConnectorStartsFromLoaderAndRunsDownloadBoot(t *testing.T) {
 	layout := newTestLayout(t)
 	plan := layout.plan(t)
 	cfg := testSimConfig(plan)
@@ -389,19 +391,43 @@ func TestBridgeConnectorStartsFromLoaderWithoutDownloadBoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run from LOADER failed: %v (connector saw %v)", err, conn.lastErr)
 	}
-	if conn.OpenCount() != 1 {
-		t.Fatalf("opens = %d, want the already-running LOADER device", conn.OpenCount())
+	if conn.OpenCount() != 2 {
+		t.Fatalf("opens = %d, want the LOADER device plus the re-enumerated one", conn.OpenCount())
 	}
 	if rep.Device.Mode != "LOADER" {
 		t.Errorf("device mode = %q, want LOADER", rep.Device.Mode)
 	}
+	bootOK := false
 	for _, ph := range rep.Phases {
 		if ph.Phase == PhaseBoot && ph.Status == "ok" {
-			t.Errorf("Download Boot ran even though the device was already in LOADER: %+v", ph)
+			bootOK = true
 		}
 	}
-	if got := sim.Last().Controls(); len(got) != 0 {
-		t.Errorf("Download Boot control transfers = %d, want 0", len(got))
+	if !bootOK {
+		t.Errorf("Download Boot did not run from a LOADER start: %+v", rep.Phases)
+	}
+	sims := sim.Simulators()
+	if len(sims) < 2 {
+		t.Fatalf("simulators = %d, want the pre-boot and re-enumerated LOADER", len(sims))
+	}
+	got := sims[0].Controls()
+	if len(got) == 0 {
+		t.Error("Download Boot sent no control transfers before writing")
+	}
+	var saw471, saw472 bool
+	for _, c := range got {
+		switch c.Request {
+		case rockusb.RequestIndex471:
+			saw471 = true
+		case rockusb.RequestIndex472:
+			saw472 = true
+		}
+	}
+	if !saw471 || !saw472 {
+		t.Errorf("controls = %+v, want both 0x0471 and 0x0472", got)
+	}
+	if len(sim.Last().Writes()) == 0 {
+		t.Error("the re-enumerated LOADER instance received no writes")
 	}
 	if !rep.OK || !sim.Last().ResetSent() {
 		t.Errorf("run did not finish: ok=%t reset=%t", rep.OK, sim.Last().ResetSent())

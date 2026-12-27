@@ -566,14 +566,23 @@ func writeGPTStage(w io.Writer, rep *Report) {
 		return
 	}
 	p := rep.ParameterWrite
-	fmt.Fprintf(w, "\ngpt stage (partition table + parameter, %s + %s):\n",
-		humanBytes(GPTPrimaryBytes+GPTBackupBytes), humanBytes(p.TotalBytes()))
+	gptSuffix := ""
+	if p.GPT {
+		gptSuffix = " (TYPE: GPT: primary/backup GPT only, no parameter copies)"
+	}
+	fmt.Fprintf(w, "\ngpt stage (partition table + parameter, %s + %s)%s:\n",
+		humanBytes(GPTPrimaryBytes+GPTBackupBytes), humanBytes(p.TotalBytes()), gptSuffix)
 	fmt.Fprintf(w, "  primary GPT   LBA 0, %d sectors (protective MBR + header + entry array)\n", GPTPrimarySectors)
 	if rep.GPT != nil && rep.GPT.DiskKnown {
 		fmt.Fprintf(w, "  backup GPT    LBA 0x%x, %d sectors (disk %s)\n",
 			rep.GPT.BackupEntriesLBA, GPTBackupSectors, humanBytes(int64(rep.GPT.DiskSectors)*512))
 	} else {
 		fmt.Fprintf(w, "  backup GPT    at the end of the flash (size unknown to this dry run)\n")
+	}
+	if p.GPT || p.Copies == 0 {
+		fmt.Fprintf(w, "  parameter     %s from image offset 0x%x: TYPE: GPT image, no parameter copies written\n",
+			humanBytes(p.Bytes), p.FileOffset)
+		return
 	}
 	fmt.Fprintf(w, "  parameter     %s from image offset 0x%x, %d copies of %s (first-4-access %t):\n",
 		humanBytes(p.Bytes), p.FileOffset, p.Copies, humanBytes(p.CopyBytes), p.First4Access)

@@ -16,10 +16,13 @@ package parameter
 //	copies   = ReplicaCount
 //
 // With the sizes the reference device reports (flash_offset 0, part_size
-// 0x4000) that is LBA 0x2000, 0x2800, ... 0x5800. The later copies land inside
-// partitions that the same run rewrites, which is harmless: the parameter is
-// written before the payloads. A writer must still check for anything it is
-// not going to rewrite (see the overlap check in internal/uf).
+// 0x4000) that is LBA 0x2000, 0x2800, ... 0x5800. Copies 4-7 fall inside the
+// uboot partition (LBA 0x4000, 4 MiB): copy 4 overwrites its first 2 KiB.
+// Official upgrade_tool therefore writes no replicas at all for a TYPE: GPT
+// image (RKA_Gpt_Download writes only the primary/backup GPT); the 8-copy
+// layout below is the non-GPT RKA_Param_Download path only. A writer must
+// still check for anything it is not going to rewrite (see the overlap check
+// in internal/uf).
 
 import (
 	"fmt"

@@ -190,6 +190,23 @@ func (r *runner) writeParameter(ctx context.Context) (int64, error) {
 			"parameter 与分区表互相矛盾：先确认镜像的解析结果，不要写入。", err)
 	}
 
+	// Official GetParameterGptFlag: a TYPE: GPT image writes only the
+	// primary/backup GPT (RKA_Gpt_Download). The parameter block is parsed and
+	// checked above because the table is derived from it, but its replicas are
+	// not written; non-GPT images keep the 8-copy RKA_Param_Download path.
+	if pp.GPT || pp.Copies == 0 {
+		rep := &ParameterReport{
+			BaseLBA:   pp.BaseLBA,
+			StrideLBA: pp.StrideLBA,
+			Copies:    0,
+			CopyBytes: pp.CopyBytes,
+			Verified:  true,
+		}
+		r.rep.Parameter = rep
+		r.event(PhaseIDB, "info", "", "parameter：TYPE: GPT 镜像只写主/备 GPT，不写 parameter 副本")
+		return 0, nil
+	}
+
 	buf := make([]byte, pp.CopyBytes)
 	copy(buf, block)
 
@@ -235,9 +252,10 @@ func (r *runner) writeParameter(ctx context.Context) (int64, error) {
 }
 
 // replicaConflict says why a parameter copy must not be written, or "" when it
-// is safe. Copies are allowed to land inside partitions this run rewrites (the
-// parameter is written first, the payload overwrites them), but never inside
-// the partition table, the IDB, or data the run leaves alone.
+// is safe. This path only runs for non-GPT images (TYPE: GPT writes no
+// replicas at all). Copies are allowed to land inside partitions this run
+// rewrites (the parameter is written first, the payload overwrites them), but
+// never inside the partition table, the IDB, or data the run leaves alone.
 func (r *runner) replicaConflict(rep parameter.Replica) string {
 	if rep.LBA < uint64(gpt.PrimarySectors) {
 		return "落在主 GPT 上"

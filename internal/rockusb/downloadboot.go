@@ -609,7 +609,7 @@ func (e *DBError) Unwrap() error { return e.Err }
 func (e *DBError) Hint() string {
 	switch e.Kind {
 	case DBNotMaskrom:
-		return "设备不在 maskrom：Download Boot 只能在裸 maskrom 下执行；loader 态直接做 cd/sd/只读信息。"
+		return "设备模式未知：Download Boot 可在 MASKROM 或 LOADER（本机两者 bcdUSB 都是 0x0200，官方工具把两者都当作 maskrom 路径先做 Download Boot）下执行；先重新枚举/授权设备再试。"
 	case DBBootromRejected:
 		return "BootROM 拒收了 loader 的第 0 个数据块（index 0）：数据已经发到设备，是 BootROM 主动拒收，不是 USB 线或浏览器的问题。按顺序排查：① loader 必须是这份镜像自带的那个（SDK v1.06.111 + 官方 v23 镜像就是真实错配）；② 必须是一个干净的上电周期——拔线重插刚进 maskrom，之前没有发过任何 CBW；③ 最后才怀疑线材。"
 	case DBTransferFailed:
@@ -679,11 +679,16 @@ type DBReport struct {
 // resumed, so the only safe recovery is to re-enter maskrom.
 func (s *Session) DownloadBoot(img *LoaderImage, opts DBOptions) (*DBReport, error) {
 	start := s.opts.now()
-	if s.Link.Mode != ModeMaskrom {
+	// Official upgrade_tool gates RKU_DeviceRequest on its device type being
+	// RKUSB_MASKROM, but it classifies a bcdUSB=0x0200 device as MASKROM and
+	// a real LOADER on RK3588 also reports 0x0200. Our Link.Mode distinguishes
+	// the two by USB name strings, so the same gate must admit both MASKROM
+	// and LOADER; only an unknown mode is refused.
+	if s.Link.Mode != ModeMaskrom && s.Link.Mode != ModeLoader {
 		return nil, &DBError{
 			Kind: DBNotMaskrom, Code: ErrDeviceNotSupport, CodeName: ErrDeviceNotSupport.String(),
 			Entry: -1, Packet: -1,
-			Detail: fmt.Sprintf("device mode is %s, Download Boot requires MASKROM", s.Link.Mode),
+			Detail: fmt.Sprintf("device mode is %s, Download Boot requires MASKROM or LOADER (0x0200)", s.Link.Mode),
 		}
 	}
 	if img == nil {

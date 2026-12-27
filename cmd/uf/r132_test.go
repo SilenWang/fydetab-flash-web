@@ -151,9 +151,11 @@ func TestR132DryRunStages(t *testing.T) {
 	if ul == nil || ul.Bytes != 412096 {
 		t.Errorf("ul stage = %+v, want 412096 loader bytes", ul)
 	}
-	wantGPT := int64(412160) + int64(gptpkg.PrimarySectors+gptpkg.BackupSectors)*512 + parameter.ReplicaCount*2048
+	// The r132 parameter is TYPE: GPT, so the gpt stage writes no parameter
+	// replicas: legacy IDB + primary/backup GPT only.
+	wantGPT := int64(412160) + int64(gptpkg.PrimarySectors+gptpkg.BackupSectors)*512
 	if gpt == nil || gpt.Bytes != wantGPT {
-		t.Errorf("gpt stage = %+v, want %d bytes (legacy IDB + GPT + parameter copies)", gpt, wantGPT)
+		t.Errorf("gpt stage = %+v, want %d bytes (legacy IDB + GPT, no parameter copies for TYPE: GPT)", gpt, wantGPT)
 	}
 	// package-file, bootloader and parameter have no mappable partition, so
 	// seven payload items are written.

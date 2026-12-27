@@ -78,6 +78,35 @@ func TestParseWrapped(t *testing.T) {
 	}
 }
 
+func TestParseGPTFlagRequiresTypeAndGPTOnOneLine(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"TYPE: GPT", "FIRMWARE_VER: 1\nTYPE: GPT\nCMDLINE: mtdparts=rk29xxnand:0x1000@0x40(uboot)\n", true},
+		{"no TYPE", "FIRMWARE_VER: 1\nMACHINE: 0xffffffff\nCMDLINE: mtdparts=rk29xxnand:0x1000@0x40(uboot)\n", false},
+		{"TYPE other", "TYPE: BASIC\nCMDLINE: mtdparts=rk29xxnand:0x1000@0x40(uboot)\n", false},
+		{"split across lines", "TYPE: X\nGPT: yes\nCMDLINE: mtdparts=rk29xxnand:0x1000@0x40(uboot)\n", false},
+	}
+	for _, c := range cases {
+		doc, err := Parse([]byte(c.text))
+		if err != nil {
+			t.Fatalf("%s: Parse: %v", c.name, err)
+		}
+		if doc.GPT != c.want {
+			t.Errorf("%s: GPT = %v, want %v", c.name, doc.GPT, c.want)
+		}
+	}
+	doc, err := Parse(wrapParameter(t, syntheticParameter))
+	if err != nil {
+		t.Fatalf("Parse wrapped reference: %v", err)
+	}
+	if !doc.GPT {
+		t.Error("the synthetic reference parameter (TYPE: GPT) must set GPT")
+	}
+}
+
 func TestParseRawText(t *testing.T) {
 	doc, err := Parse([]byte(syntheticParameter))
 	if err != nil {

@@ -435,6 +435,9 @@ type SimConfig struct {
 	IDB []byte
 	// Faults are transport failures to inject.
 	Faults []SimFault
+	// TestDeviceResidue is the CSW dwResidue returned for TEST_UNIT_READY; the
+	// top byte is the official chunk-size shift (16 KiB << shift).
+	TestDeviceResidue uint32
 }
 
 // SimWrite is one applied WRITE_LBA.
@@ -583,13 +586,15 @@ func (s *Simulator) FlashAt(lba uint32, length int) ([]byte, error) {
 }
 
 // ControlOut accepts Download Boot vendor transfers and marks the device as
-// booted; a real maskrom would do the same after a valid loader.
+// booted; a real device accepts them both from MASKROM and from LOADER, since
+// both report bcdUSB=0x0200 (official upgrade_tool runs Download Boot for
+// either starting mode).
 func (s *Simulator) ControlOut(requestType, request, value, index uint16, data []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.mode != rockusb.ModeMaskrom {
+	if s.mode != rockusb.ModeMaskrom && s.mode != rockusb.ModeLoader {
 		return 0, &Error{Code: rockusb.ErrDeviceNotSupport, CodeName: rockusb.ErrDeviceNotSupport.String(),
-			Stage: "control", Detail: "Download Boot vendor requests are maskrom-only"}
+			Stage: "control", Detail: "Download Boot vendor requests need MASKROM or LOADER (0x0200)"}
 	}
 	s.controls = append(s.controls, SimControl{Request: index, Value: value, Length: len(data)})
 	s.booted = true
@@ -689,6 +694,9 @@ func (s *Simulator) BulkIn(endpoint uint8, length int) ([]byte, error) {
 	}
 	csw := cswBytes(s.pending.tag, status)
 	op := s.pending.op
+	if op == OpTestUnitReady && s.cfg.TestDeviceResidue != 0 {
+		binary.LittleEndian.PutUint32(csw[8:12], s.cfg.TestDeviceResidue)
+	}
 	if op == OpDeviceReset {
 		s.reset = true
 	}
@@ -855,7 +863,10 @@ func (c *SimConnector) Open(ctx context.Context) (rockusb.Transport, rockusb.Lin
 		c.opened++
 		return sim, sim.link, nil
 	}
-	if mode == rockusb.ModeMaskrom && (c.first == nil || !c.first.Booted()) {
+	if c.first == nil || !c.first.Booted() {
+		// After Download Boot the old transport is gone; only the re-enumerated
+		// LOADER instance is available. This applies to a LOADER start too:
+		// a run that skips Download Boot must not silently keep writing.
 		return nil, rockusb.Link{}, fmt.Errorf("sim: device has not re-enumerated yet")
 	}
 	sim := newSimulator(c.cfg, rockusb.ModeLoader, c.flash)

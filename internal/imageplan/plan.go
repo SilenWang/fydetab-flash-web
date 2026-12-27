@@ -239,6 +239,9 @@ type ParameterPlan struct {
 	Copies       int                 `json:"copies"`
 	First4Access bool                `json:"first4Access"`
 	Replicas     []parameter.Replica `json:"replicas"`
+	// GPT is the image's TYPE: GPT flag: no parameter replicas are written,
+	// only the primary/backup GPT.
+	GPT bool `json:"gptFlag,omitempty"`
 	// CRCOK records whether the block's own PARM checksum verified.
 	CRCOK bool `json:"crcOk"`
 }
@@ -658,10 +661,24 @@ func BuildReport(img *rkfw.Image, doc *parameter.Document, ver VerificationInfo,
 		if doc != nil && doc.CRCAvailable && !parm.CRCOK {
 			rep.Warnings = append(rep.Warnings, "the parameter block's own checksum does not verify; the gpt stage will refuse to write it")
 		}
-		rep.Notes = append(rep.Notes, fmt.Sprintf(
-			"- gpt stage also writes the partition table: primary GPT %s at LBA 0, backup GPT %s at LBA N-33 (N = flash sectors; 233 GiB on the reference device), and %d parameter copies of %s at LBA 0x%x, step 0x%x.",
-			HumanBytes(GPTPrimaryBytes), HumanBytes(GPTBackupBytes), parm.Copies, HumanBytes(parm.CopyBytes),
-			parm.Replicas[0].LBA, parm.Replicas[1].LBA-parm.Replicas[0].LBA))
+		if parm.GPT {
+			rep.Notes = append(rep.Notes, fmt.Sprintf(
+				"- gpt stage writes the partition table only: primary GPT %s at LBA 0, backup GPT %s at LBA N-33 (N = flash sectors; 233 GiB on the reference device); TYPE: GPT image, so parameter replicas are skipped.",
+				HumanBytes(GPTPrimaryBytes), HumanBytes(GPTBackupBytes)))
+		} else {
+			stride := uint64(0)
+			if len(parm.Replicas) >= 2 {
+				stride = parm.Replicas[1].LBA - parm.Replicas[0].LBA
+			}
+			first := uint64(0)
+			if len(parm.Replicas) > 0 {
+				first = parm.Replicas[0].LBA
+			}
+			rep.Notes = append(rep.Notes, fmt.Sprintf(
+				"- gpt stage also writes the partition table: primary GPT %s at LBA 0, backup GPT %s at LBA N-33 (N = flash sectors; 233 GiB on the reference device), and %d parameter copies of %s at LBA 0x%x, step 0x%x.",
+				HumanBytes(GPTPrimaryBytes), HumanBytes(GPTBackupBytes), parm.Copies, HumanBytes(parm.CopyBytes),
+				first, stride))
+		}
 		if !rep.GPT.DiskKnown {
 			rep.Notes = append(rep.Notes, "- the backup GPT location is derived here; a real write uses the flash size the device reports.")
 		}
@@ -676,8 +693,13 @@ func BuildReport(img *rkfw.Image, doc *parameter.Document, ver VerificationInfo,
 			parts = append(parts, idbDetail)
 		}
 		if parm != nil {
-			parts = append(parts, fmt.Sprintf("write GPT %s (primary 34 + backup 33 sectors) at LBA 0 and 0x%x, then the parameter block %d x %s",
-				HumanBytes(GPTPrimaryBytes+GPTBackupBytes), rep.GPT.BackupEntriesLBA, parm.Copies, HumanBytes(parm.CopyBytes)))
+			if parm.GPT {
+				parts = append(parts, fmt.Sprintf("write GPT %s (primary 34 + backup 33 sectors) at LBA 0 and 0x%x; TYPE: GPT image: no parameter copies",
+					HumanBytes(GPTPrimaryBytes+GPTBackupBytes), rep.GPT.BackupEntriesLBA))
+			} else {
+				parts = append(parts, fmt.Sprintf("write GPT %s (primary 34 + backup 33 sectors) at LBA 0 and 0x%x, then the parameter block %d x %s",
+					HumanBytes(GPTPrimaryBytes+GPTBackupBytes), rep.GPT.BackupEntriesLBA, parm.Copies, HumanBytes(parm.CopyBytes)))
+			}
 		}
 		detail := strings.Join(parts, "; ")
 		if idb > 0 {

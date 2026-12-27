@@ -416,7 +416,9 @@ func (r *runner) connect(ctx context.Context) error {
 	r.event(PhaseTest, "info", "", fmt.Sprintf("设备已连接：%s（VID 0x%04X, PID 0x%04X）", r.link.Mode, r.link.VendorID, r.link.ProductID))
 
 	var total int64
-	if r.link.Mode == rockusb.ModeMaskrom && r.plan.Loader != nil {
+	// Download Boot runs for a LOADER start too (official upgrade_tool treats
+	// bcdUSB=0x0200 as the same path), so the loader is always transferred.
+	if r.plan.Loader != nil {
 		total += r.plan.Loader.Length
 	}
 	total += r.plan.IDB.Bytes
@@ -572,18 +574,22 @@ func shortSHA(s string) string {
 }
 
 func (r *runner) bootIfNeeded(ctx context.Context) error {
-	if r.link.Mode != rockusb.ModeMaskrom {
-		if r.plan.Loader != nil {
-			r.event(PhaseBoot, "info", "", "设备已在 LOADER 态：跳过 Download Boot（ul 由 M1 实现，这里不重做）")
+	if r.plan.Loader == nil {
+		if r.link.Mode == rockusb.ModeMaskrom {
+			return r.fail(PhaseBoot, "", rockusb.ErrDeviceNotSupport,
+				"设备处于 MASKROM，但镜像没有 RKFW loader",
+				"裸 RKAF 镜像无法从 maskrom 进入 LOADER：请用带 loader 的 update.img 整包。", nil)
 		}
+		r.event(PhaseBoot, "info", "", "镜像没有 RKFW loader：设备已在 LOADER，直接使用当前 loader 写入")
 		return nil
 	}
-	if r.plan.Loader == nil {
-		return r.fail(PhaseBoot, "", rockusb.ErrDeviceNotSupport,
-			"设备处于 MASKROM，但镜像没有 RKFW loader",
-			"裸 RKAF 镜像无法从 maskrom 进入 LOADER：请用带 loader 的 update.img 整包。", nil)
-	}
 
+	// Official upgrade_tool classifies a bcdUSB=0x0200 device as MASKROM no
+	// matter whether it entered from the key or re-enumerated as LOADER, and
+	// always starts with Download Boot. Sending the image's own loader is what
+	// makes a LOADER start safe: writing on the leftover loader was the
+	// SIL-1389 field failure.
+	r.event(PhaseBoot, "info", "", fmt.Sprintf("设备当前为 %s：先 Download Boot 加载镜像自带 loader", r.link.Mode))
 	r.beginPhase(PhaseBoot, "Download Boot")
 	loader := r.loader
 	if loader == nil {
@@ -622,7 +628,7 @@ func (r *runner) bootIfNeeded(ctx context.Context) error {
 	})
 	if dbErr != nil {
 		code := rockusb.CodeOf(dbErr)
-		hint := "Download Boot 失败：确认设备是裸 maskrom、loader 与芯片匹配，然后重新进入 maskrom。"
+		hint := "Download Boot 失败：确认设备处于 MASKROM 或 LOADER（官方工具对两种 0x0200 模式都先做 Download Boot）、loader 与芯片匹配，然后重新进一次 maskrom 再试。"
 		if classified := rockusb.AsDBError(dbErr); classified != nil {
 			if classified.Hint() != "" {
 				hint = classified.Hint()
@@ -642,9 +648,17 @@ func (r *runner) bootIfNeeded(ctx context.Context) error {
 		}
 		return r.fail(PhaseBoot, "", code, dbErr.Error(), hint, dbErr)
 	}
+	// The loader transfer is complete once Download Boot settled: a loader file
+	// may carry ENTRYLOADER segments that are not sent over the wire, so the
+	// packet progress can be smaller than Loader.Length. Counting the phase as
+	// done keeps the overall progress consistent with the planned total.
+	if r.done < r.plan.Loader.Length {
+		r.done = r.plan.Loader.Length
+	}
 	r.endPhase("ok", fmt.Sprintf("%d 段 / %d 包 / %d 字节", report.Segments, report.Packets, report.Bytes))
 
-	// The maskrom transport is dead: the device re-enumerates as LOADER.
+	// The previous transport is dead: the device re-enumerates as LOADER,
+	// whether Download Boot started from MASKROM or from LOADER.
 	r.closeDevice()
 	return r.waitForLoader(ctx)
 }
@@ -699,7 +713,48 @@ func (r *runner) testDevice(ctx context.Context) error {
 		return r.fail(PhaseTest, "", res.Code, "TestDeviceReady 失败: "+res.Detail, readHint(res.Code), nil)
 	}
 	r.endPhase("ok", "TestDeviceReady")
+
+	// Official upgrade_tool sets m_uiLBATimes=1 and calls RKU_TestDeviceReady;
+	// the CSW residue's top byte is the shift it applies to the 16 KiB unit
+	// transfer (RKU_TestDeviceReady returns bswap16(residue>>16), and
+	// DownloadImage shifts m_uiLBATimes by its low byte = residue>>24). Adopt
+	// the negotiated size, never below the upstream 128-sector default.
+	if !r.opts.transferLimitExplicit {
+		if sectors, ok := negotiatedTransferSectors(res.CSW); ok {
+			r.dev.write.maxSectors = sectors
+			r.event(PhaseTest, "info", "", fmt.Sprintf(
+				"TestDeviceReady CSW residue 0x%08x：WRITE_LBA 块大小按官方 16 KiB<<shift 协商为 %d 扇区",
+				res.CSW.Residue, sectors))
+		}
+	}
 	return nil
+}
+
+// negotiatedTransferSectors reads the chunk-size shift official upgrade_tool
+// takes from CRKUsbComm::RKU_TestDeviceReady's CSW residue. The device encodes
+// the 16-bit shift word in residue bytes 2..3, and DownloadImage only uses the
+// low byte of the byteswapped value, i.e. residue>>24. A zero residue (or zero
+// shift) keeps the default 128 sectors; the result is clamped to the CBW's
+// 16-bit sector count and never drops below MaxTransferSectors.
+func negotiatedTransferSectors(csw *rockusb.CSW) (int, bool) {
+	if csw == nil || csw.Residue == 0 {
+		return 0, false
+	}
+	shift := int(csw.Residue >> 24)
+	if shift == 0 {
+		return 0, false
+	}
+	if shift > 15 {
+		return MaxCBWTransferSectors, true
+	}
+	sectors := (16 * 1024 << uint(shift)) / SectorSize
+	if sectors > MaxCBWTransferSectors {
+		sectors = MaxCBWTransferSectors
+	}
+	if sectors < MaxTransferSectors {
+		sectors = MaxTransferSectors
+	}
+	return sectors, true
 }
 
 func (r *runner) checkChip(ctx context.Context) error {

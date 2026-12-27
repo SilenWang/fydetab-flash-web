@@ -117,15 +117,30 @@ func fixturePartitions() []parameter.Partition {
 
 // parameterBlock builds the PARM-wrapped table the fixture's parameter entry
 // carries. It describes exactly the partitions the plan's GPT describes, which
-// is what the runner checks before it writes either of them.
+// is what the runner checks before it writes either of them. The default
+// fixture is non-GPT so the 8-copy parameter path stays covered; gptParameterBlock
+// is the TYPE: GPT variant that writes no copies.
 func parameterBlock(t *testing.T, parts []parameter.Partition) []byte {
+	t.Helper()
+	return parameterBlockWithType(t, parts, false)
+}
+
+func gptParameterBlock(t *testing.T, parts []parameter.Partition) []byte {
+	t.Helper()
+	return parameterBlockWithType(t, parts, true)
+}
+
+func parameterBlockWithType(t *testing.T, parts []parameter.Partition, gpt bool) []byte {
 	t.Helper()
 	var list []string
 	for _, p := range parts {
 		list = append(list, fmt.Sprintf("0x%08x@0x%08x(%s)", p.Sectors, p.First, p.Name))
 	}
-	text := "FIRMWARE_VER: 9.9\nTYPE: GPT\n" +
-		"CMDLINE: mtdparts=rk29xxnand:" + strings.Join(list, ",") + "\n"
+	header := "FIRMWARE_VER: 9.9\n"
+	if gpt {
+		header += "TYPE: GPT\n"
+	}
+	text := header + "CMDLINE: mtdparts=rk29xxnand:" + strings.Join(list, ",") + "\n"
 	out := make([]byte, 8+len(text)+4)
 	copy(out, "PARM")
 	binary.LittleEndian.PutUint32(out[4:8], uint32(len(text)))
@@ -139,7 +154,17 @@ func parameterBlock(t *testing.T, parts []parameter.Partition) []byte {
 // enforces.
 func (l *testLayout) setPartitions(t *testing.T, plan *Plan, parts []parameter.Partition) {
 	t.Helper()
+	l.setPartitionsWithType(t, plan, parts, false)
+}
+
+// setPartitionsWithType is setPartitions plus the image's TYPE: GPT flag: a
+// GPT image writes no parameter replicas, a non-GPT image writes all 8.
+func (l *testLayout) setPartitionsWithType(t *testing.T, plan *Plan, parts []parameter.Partition, gpt bool) {
+	t.Helper()
 	block := parameterBlock(t, parts)
+	if gpt {
+		block = gptParameterBlock(t, parts)
+	}
 	need := int(l.paramOff) + len(block)
 	if need > len(l.source) {
 		grown := make([]byte, need)
@@ -151,6 +176,13 @@ func (l *testLayout) setPartitions(t *testing.T, plan *Plan, parts []parameter.P
 	l.paramBlock = block
 	plan.GPT.Partitions = parts
 	plan.GPT.Parameter.Size = int64(len(block))
+	plan.GPT.Parameter.GPT = gpt
+	if gpt {
+		plan.GPT.Parameter.Copies = 0
+		plan.GPT.Parameter.BaseLBA = 0
+		plan.GPT.Parameter.StrideLBA = 0
+		plan.GPT.Parameter.First4Access = false
+	}
 }
 
 // testLayout describes the synthetic image the runner tests read.
