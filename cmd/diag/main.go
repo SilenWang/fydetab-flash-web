@@ -5,9 +5,9 @@
 // exists so the P7b image can be measured offline and so the GPT dump a user
 // collects on a real board can be reviewed without the page.
 //
-//	pixi run p9-diag -- -image <chromiumos_image.bin>
-//	pixi run p9-diag -- -image <img> -probe        # probe list (a file reads everywhere)
-//	pixi run p9-diag -- -image <img> -dump-gpt gpt.json
+//	pixi run diag -- -image <chromiumos_image.bin>
+//	pixi run diag -- -image <img> -probe        # probe list (a file reads everywhere)
+//	pixi run diag -- -image <img> -dump-gpt gpt.json
 //
 // Read-only: the only primitive is a sector read from a read-only file handle.
 package main
