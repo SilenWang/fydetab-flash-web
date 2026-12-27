@@ -218,7 +218,7 @@ test('app.js declares each top-level name once', () => {
   assert.deepEqual(duplicated, [], `app.js declares these names more than once: ${duplicated.join(', ')}`);
 });
 
-test('the page logs per-transfer traces and probes the WRITE_LBA size by default', () => {
+test('the page logs per-transfer traces and does not enable the WRITE_LBA probe by default', () => {
   const app = read('app.js');
   // The write path posts one uf-event per sampled transfer; it must become a
   // log line whose NDJSON meta carries stage + length + durationMs.
@@ -229,14 +229,12 @@ test('the page logs per-transfer traces and probes the WRITE_LBA size by default
   assert.match(app, /durationMs: t\.durationMs \?\? 0/);
   assert.match(app, /log\.debug\('usb', transferLine\(t\), transferMeta\(t\)\)/);
 
-  // The probe is the page default: no URL switch, no probeLba parameter, and
-  // every write asks the core for it (the core still falls back to 128).
-  assert.ok(!/parseProbeQuery|probeRunOptions|\bPROBE\b|probeLba/.test(app), 'the probe URL gate is gone');
-  assert.match(app, /probeTransferLimit: true/);
-  assert.match(app, /const opts = \{ \.\.\.planOptions\(\), deviceHandle: currentHandle\(\), probeTransferLimit: true \}/);
-  assert.match(app, /write\.probeDefault/, 'the log must say the probe is on by default');
-  // The exported NDJSON still records the path and what the probe adopted.
-  assert.match(app, /probe: \{ enabled: true, lba: null \}/);
+  // Official upgrade_tool does not probe with scratch writes: the page keeps
+  // the upstream 128-sector default and never sends probeTransferLimit.
+  assert.ok(!/probeTransferLimit/.test(app), 'the page must not enable the WRITE_LBA probe');
+  assert.match(app, /const opts = \{ \.\.\.planOptions\(\), deviceHandle: currentHandle\(\) \}/);
+  assert.ok(!/write\.probeDefault/.test(app), 'the page must not claim the probe is on by default');
+  assert.match(app, /probe: \{ enabled: false, lba: null \}/);
   assert.match(app, /transferLimit: state\.transferLimit \?\? null/);
 });
 

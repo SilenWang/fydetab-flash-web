@@ -168,6 +168,101 @@ func (c *closeCountingConnector) Close() error {
 	return c.inner.Close()
 }
 
+func TestNegotiatedTransferSectorsMatchesOfficialShift(t *testing.T) {
+	cases := []struct {
+		name    string
+		residue uint32
+		want    int
+		ok      bool
+	}{
+		{"zero residue keeps default", 0, 0, false},
+		{"zero shift keeps default", 0x00020000, 0, false},
+		{"shift 1 clamps to at least 128", 0x01000000, MaxTransferSectors, true},
+		{"shift 2 is 128 sectors", 0x02000000, 128, true},
+		{"shift 3 is 256 sectors", 0x03000000, 256, true},
+		{"shift 6 is 2048 sectors", 0x06000000, 2048, true},
+		{"large shift clamps to CBW max", 0x10000000, MaxCBWTransferSectors, true},
+	}
+	for _, c := range cases {
+		csw := &rockusb.CSW{Residue: c.residue}
+		got, ok := negotiatedTransferSectors(csw)
+		if ok != c.ok || got != c.want {
+			t.Errorf("%s: negotiatedTransferSectors(0x%08x) = %d,%v, want %d,%v", c.name, c.residue, got, ok, c.want, c.ok)
+		}
+	}
+	if _, ok := negotiatedTransferSectors(nil); ok {
+		t.Error("nil CSW must not negotiate a size")
+	}
+}
+
+func TestRunAdoptsTestDeviceResidueChunkSize(t *testing.T) {
+	layout := newTestLayout(t)
+	plan := layout.plan(t)
+	// Official upgrade_tool shifts its 16 KiB unit by the residue's top byte:
+	// shift 3 -> 128 KiB = 256 sectors. A 200-sector item then fits in one
+	// WRITE_LBA instead of splitting at the 128-sector default.
+	extraOff := int64(len(layout.source))
+	extraSize := int64(200 * SectorSize)
+	layout.source = append(layout.source, bytes.Repeat([]byte{0x5A}, int(extraSize))...)
+	layout.sourceLength = int64(len(layout.source))
+	plan.Items = append(plan.Items, Item{
+		Name: "big", Partition: "state", FileOffset: extraOff, Size: extraSize, PaddedSize: extraSize, TargetLBA: 0x9000,
+	})
+	cfg := testSimConfig(plan)
+	cfg.TestDeviceResidue = 0x03000000
+	conn := NewSimConnector(cfg)
+
+	rep, err := runPlan(t, plan, layout, conn, testOptions())
+	if err != nil {
+		t.Fatalf("run: %v (report %+v)", err, rep)
+	}
+	if !rep.OK {
+		t.Fatalf("report not ok: %+v", rep)
+	}
+	found := false
+	for _, w := range conn.Last().Writes() {
+		if w.LBA == 0x9000 {
+			found = true
+			if w.Sectors != 200 {
+				t.Fatalf("write at LBA 0x9000 used %d sectors, want one 200-sector write under the negotiated 256-sector limit", w.Sectors)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the 200-sector item was not written at LBA 0x9000")
+	}
+}
+
+func TestRunDefaultWithoutResidueSplitsAt128Sectors(t *testing.T) {
+	layout := newTestLayout(t)
+	plan := layout.plan(t)
+	extraOff := int64(len(layout.source))
+	extraSize := int64(200 * SectorSize)
+	layout.source = append(layout.source, bytes.Repeat([]byte{0x5A}, int(extraSize))...)
+	layout.sourceLength = int64(len(layout.source))
+	plan.Items = append(plan.Items, Item{
+		Name: "big", Partition: "state", FileOffset: extraOff, Size: extraSize, PaddedSize: extraSize, TargetLBA: 0x9000,
+	})
+	conn := NewSimConnector(testSimConfig(plan))
+
+	rep, err := runPlan(t, plan, layout, conn, testOptions())
+	if err != nil {
+		t.Fatalf("run: %v (report %+v)", err, rep)
+	}
+	if !rep.OK {
+		t.Fatalf("report not ok: %+v", rep)
+	}
+	var sectors []int
+	for _, w := range conn.Last().Writes() {
+		if w.LBA >= 0x9000 && w.LBA < 0x9000+200 {
+			sectors = append(sectors, w.Sectors)
+		}
+	}
+	if len(sectors) != 2 || sectors[0] != MaxTransferSectors || sectors[1] != 200-MaxTransferSectors {
+		t.Fatalf("writes at 0x9000 = %v, want [%d %d]", sectors, MaxTransferSectors, 200-MaxTransferSectors)
+	}
+}
+
 func TestProbeTransferLBAPrefersTheReadWindow(t *testing.T) {
 	need := int64(probeMaxTransferSectors) * SectorSize
 	big := func(name string, lba uint32) Item {

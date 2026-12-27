@@ -188,7 +188,6 @@ export default {
   'write.title.done': '刷写完成',
   'write.resuming': '从 {item} 续刷：跳过之前已完成的 item，该项从头重写',
   'write.resumeNext': '写入停在 {item}：重新连接并重新授权后再点「开始刷写」，会从该项续刷（之前完成的 item 不会重写）',
-  'write.probeDefault': 'WRITE_LBA 上限探测：默认开启（安全区由计划自动选择，优先读回窗口内）',
   'write.transferLimit': 'WRITE_LBA 传输上限：{selected} 扇区（LBA 0x{lba}，初始 {initial}）',
   'write.transferLimitFallback': '，未通过探测，已回退默认值',
   'write.probeAttempts': '探测记录：{attempts}',

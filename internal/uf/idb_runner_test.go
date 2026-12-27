@@ -64,8 +64,10 @@ func TestRunKeepsExistingNewIDB(t *testing.T) {
 	if want := plan.GPTStageBytes() - plan.IDB.Bytes + layout.bootBytes + layout.stateBytes; rep.BytesWritten != want {
 		t.Fatalf("bytes written = %d, want %d (IDB skipped)", rep.BytesWritten, want)
 	}
-	if rep.TotalBytes != rep.BytesWritten {
-		t.Fatalf("planned total = %d, want the actual %d", rep.TotalBytes, rep.BytesWritten)
+	// The planned total includes the Download Boot loader transfer as well as
+	// every flash write; a LOADER start now runs Download Boot too.
+	if want := rep.BytesWritten + int64(len(layout.loader)); rep.TotalBytes != want {
+		t.Fatalf("planned total = %d, want the actual %d (writes + loader)", rep.TotalBytes, want)
 	}
 }
 

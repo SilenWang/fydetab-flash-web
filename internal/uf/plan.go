@@ -100,6 +100,9 @@ type ParameterPlan struct {
 	First4Access bool   `json:"first4Access"`
 	BaseLBA      uint64 `json:"baseLba"`
 	StrideLBA    uint64 `json:"strideLba"`
+	// GPT is the image's TYPE: GPT flag: no parameter replicas are written,
+	// only the primary/backup GPT (official RKA_Gpt_Download).
+	GPT bool `json:"gptFlag,omitempty"`
 	// CRCOK records whether the block's own PARM checksum verified in the plan.
 	CRCOK bool `json:"crcOk"`
 }
@@ -305,6 +308,12 @@ func (p *Plan) validateGPT() error {
 	}
 	if pp.CopyBytes < pp.Size || pp.CopyBytes%SectorSize != 0 {
 		return fmt.Errorf("uf: parameter copy of %d bytes cannot hold the %d-byte block", pp.CopyBytes, pp.Size)
+	}
+	if pp.GPT {
+		if pp.Copies != 0 || len(pp.Replicas()) != 0 {
+			return fmt.Errorf("uf: TYPE: GPT parameter plan must not write parameter copies (copies=%d)", pp.Copies)
+		}
+		return nil
 	}
 	if pp.Copies <= 0 {
 		return fmt.Errorf("uf: parameter copies %d is not positive", pp.Copies)

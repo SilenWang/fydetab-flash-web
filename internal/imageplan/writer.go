@@ -52,17 +52,26 @@ func WriterPlan(rep *Report, loader *EmbeddedLoader) (*uf.Plan, error) {
 	// the plan carries the parameter-derived entries so the runner can rebuild
 	// the GPT against the flash size the device actually reports.
 	if rep.GPT != nil && rep.ParameterWrite != nil {
+		pp := rep.ParameterWrite
+		var base, stride uint64
+		if len(pp.Replicas) > 0 {
+			base = pp.Replicas[0].LBA
+		}
+		if len(pp.Replicas) > 1 {
+			stride = pp.Replicas[1].LBA - pp.Replicas[0].LBA
+		}
 		plan.GPT = &uf.GPTPlan{
 			Partitions: partitionsOf(rep.GPT),
 			Parameter: &uf.ParameterPlan{
-				FileOffset:   rep.ParameterWrite.FileOffset,
-				Size:         rep.ParameterWrite.Bytes,
-				CopyBytes:    rep.ParameterWrite.CopyBytes,
-				Copies:       rep.ParameterWrite.Copies,
-				First4Access: rep.ParameterWrite.First4Access,
-				BaseLBA:      rep.ParameterWrite.Replicas[0].LBA,
-				StrideLBA:    rep.ParameterWrite.Replicas[1].LBA - rep.ParameterWrite.Replicas[0].LBA,
-				CRCOK:        rep.ParameterWrite.CRCOK,
+				FileOffset:   pp.FileOffset,
+				Size:         pp.Bytes,
+				CopyBytes:    pp.CopyBytes,
+				Copies:       pp.Copies,
+				First4Access: pp.First4Access,
+				BaseLBA:      base,
+				StrideLBA:    stride,
+				GPT:          pp.GPT,
+				CRCOK:        pp.CRCOK,
 			},
 		}
 	}

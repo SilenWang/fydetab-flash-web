@@ -55,7 +55,7 @@ const $ = (id) => document.getElementById(id);
 
 // Displayed in the first log line so a stale browser cache is easy to spot.
 // Must match the service worker cache version in sw.js (checked by pwa.test).
-const APP_VERSION = 'm4b-22';
+const APP_VERSION = 'm4b-23';
 
 // `pixi run dev` serves on a loopback host. A service worker there would keep
 // serving cached static files (cache-first) after the local source changed, so
@@ -68,11 +68,11 @@ const LOCAL_DEV = (() => {
 const QUERY = new URLSearchParams(globalThis.location?.search ?? '');
 const FORCE_SW = QUERY.has('sw');
 
-// The WRITE_LBA size probe is the page's default behaviour: every write asks
-// the core to try 1024/512/256 sectors and adopt the largest size the device
-// accepts, falling back to 128 when none is accepted. There is no URL switch;
-// the core picks the scratch LBA from the plan (inside the read window first).
-// The CLI keeps its own opt-in default.
+// WRITE_LBA uses the upstream 128-sector (64 KiB) default. The core's size
+// probe is opt-in only (Options.ProbeTransferLimit / UF_PROBE_TRANSFER_LIMIT,
+// CLI); the page no longer enables it, because official upgrade_tool does not
+// probe with extra scratch writes and the probe's 1024-sector write can be
+// risky on the loader that is being replaced.
 
 const ui = {
   banner: $('banner'),
@@ -360,7 +360,7 @@ function exportLog() {
     imageSource: state.imageMeta.source,
     verification: { status: state.verification.status, level: state.verification.level, summary: state.verification.summary },
     plan: state.plan ? { ok: state.plan.ok, facts: state.plan.facts ?? null, error: state.plan.error ?? null } : null,
-    probe: { enabled: true, lba: null },
+    probe: { enabled: false, lba: null },
     transferLimit: state.transferLimit ?? null,
     device: state.deviceState
       ? { mode: state.deviceState.mode, current: state.deviceState.current, selected: state.selectedKey }
@@ -1606,7 +1606,7 @@ async function startWrite() {
   }
   const payload = imagePayload();
   if (!payload) return;
-  const opts = { ...planOptions(), deviceHandle: currentHandle(), probeTransferLimit: true };
+  const opts = { ...planOptions(), deviceHandle: currentHandle() };
   if (state.resumeItem) opts.startItem = state.resumeItem;
   // Ask for the screen wake lock before the write starts. It never throws and
   // never gates the write: refusal or a missing API only updates the status
@@ -1632,7 +1632,6 @@ async function startWrite() {
       verification: state.verification.summary,
     }),
   );
-  log.info('write', t('write.probeDefault'));
   if (state.resumeItem) log.info('write', t('write.resuming', { item: state.resumeItem }));
   try {
     await request({ type: 'uf-run', ...payload, opts });

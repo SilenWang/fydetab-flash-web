@@ -77,10 +77,10 @@ pixi run test
 ## CI 与本地验证
 
 本项目页面只在本地构建验证，不发布到 GitHub Pages。仓库不包含任何 Pages 部署 workflow；
-本地用 `pixi run dev` 启动静态服务后打开 `http://localhost:5174/app/`（`WRITE_LBA` 上限探测已是页面默认
-行为，不再需要任何 URL 参数）。需要上线时由用户明确批准的渠道单独处理。
+本地用 `pixi run dev` 启动静态服务后打开 `http://localhost:5174/app/`（页面使用默认 128 扇区
+`WRITE_LBA` 写入，不再默认启用上限探测，也不需要任何 URL 参数）。需要上线时由用户明确批准的渠道单独处理。
 
-Service Worker 缓存版本在 `web/app/sw.js` 的 `VERSION`（当前 `m4b-22`），与 `web/app/app.js` 的
+Service Worker 缓存版本在 `web/app/sw.js` 的 `VERSION`（当前 `m4b-23`），与 `web/app/app.js` 的
 `APP_VERSION` 必须一致（`pwa.test.mjs` 检查）。每次修改页面资源时同步递增，旧缓存会在新
 worker `activate` 时清掉。
 

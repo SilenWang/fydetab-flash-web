@@ -356,21 +356,57 @@ func TestDownloadBootSendsSegmentsInOrder(t *testing.T) {
 	}
 }
 
-func TestDownloadBootRequiresMaskrom(t *testing.T) {
+func TestDownloadBootAcceptsLoaderMode(t *testing.T) {
+	// Official upgrade_tool treats a bcdUSB=0x0200 LOADER as MASKROM and runs
+	// Download Boot for both modes; the loader accepts the 0x0471/0x0472
+	// vendor transfers. The mode gate must therefore admit LOADER too.
 	raw := rk3588Loader(t)
 	img, _ := ParseLoaderImage(raw)
-	s := NewSession(newScriptedDevice(nil), loaderLink(), Options{})
+	dev := newScriptedDevice(nil)
+	s := NewSession(dev, loaderLink(), Options{})
+
+	report, err := s.DownloadBoot(img, DBOptions{})
+	if err != nil {
+		t.Fatalf("Download Boot from LOADER must be accepted, got %v", err)
+	}
+	if report.Segments471 == 0 || report.Segments472 == 0 {
+		t.Fatalf("report = %+v, want both 0x0471 and 0x0472 segments", report)
+	}
+	var saw471, saw472 bool
+	for _, c := range dev.controls {
+		switch c.index {
+		case RequestIndex471:
+			saw471 = true
+		case RequestIndex472:
+			saw472 = true
+		}
+	}
+	if !saw471 || !saw472 {
+		t.Fatalf("control requests = %+v, want 0x0471 and 0x0472", dev.controls)
+	}
+}
+
+func TestDownloadBootRejectsUnknownMode(t *testing.T) {
+	raw := rk3588Loader(t)
+	img, _ := ParseLoaderImage(raw)
+	link := loaderLink()
+	link.Mode = ModeUnknown
+	dev := newScriptedDevice(nil)
+	s := NewSession(dev, link, Options{})
 
 	_, err := s.DownloadBoot(img, DBOptions{})
 	dbErr := dbErrOf(err)
 	if dbErr == nil {
-		t.Fatalf("expected a classified error in loader mode, got %v", err)
+		t.Fatalf("expected a classified error in unknown mode, got %v", err)
 	}
 	if dbErr.Kind != DBNotMaskrom || dbErr.Code != ErrDeviceNotSupport {
 		t.Fatalf("kind = %v code = %v, want DBNotMaskrom/ERR_DEVICE_NOT_SUPPORT", dbErr.Kind, dbErr.Code)
 	}
 	if dbErr.Hint() == "" {
 		t.Error("a DB error must carry a next-step hint")
+	}
+	if len(dev.controls) != 0 {
+		t.Fatalf("unknown mode sent %d control transfers", len(dev.controls))
 	}
 }
 

@@ -124,6 +124,9 @@ func TestRunDryRunJSON(t *testing.T) {
 	if rep.ParameterWrite == nil {
 		t.Fatal("the report has no parameter write plan")
 	}
+	if !rep.ParameterWrite.GPT || rep.ParameterWrite.Copies != 0 {
+		t.Fatalf("TYPE: GPT parameter plan = %+v, want GPT flag and 0 copies", rep.ParameterWrite)
+	}
 	// gpt + 2 wl + rd: a bare RKAF image has no loader (no ul, no IDB) but it
 	// still carries the parameter table the gpt stage has to write.
 	if len(rep.Stages) != 4 {

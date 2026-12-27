@@ -37,19 +37,27 @@ func buildParameterPlan(img *rkfw.Image, doc *parameter.Document, opts Options) 
 	}
 	copyBytes = alignUp(copyBytes, parameter.SectorSize)
 
+	plan := &ParameterPlan{
+		Item:       it.Name,
+		FileOffset: img.ItemOffset(*it),
+		Bytes:      size,
+		CopyBytes:  copyBytes,
+		GPT:        doc != nil && doc.GPT,
+		CRCOK:      doc != nil && doc.CRCOK,
+	}
+	// Official upgrade_tool's GetParameterGptFlag path: a TYPE: GPT image
+	// writes only the primary/backup GPT (RKA_Gpt_Download) and no parameter
+	// replicas. Replicas are the non-GPT RKA_Param_Download behaviour.
+	if plan.GPT {
+		return plan, nil
+	}
 	replicas, err := parameter.ReplicaLayout(it.NandAddr, it.NandSize, !opts.NoFirst4Access, copyBytes)
 	if err != nil {
 		return nil, fmt.Errorf("parameter entry (flash offset 0x%x, reserved area %d sectors): %w",
 			it.NandAddr, it.NandSize, err)
 	}
-	return &ParameterPlan{
-		Item:         it.Name,
-		FileOffset:   img.ItemOffset(*it),
-		Bytes:        size,
-		CopyBytes:    copyBytes,
-		Copies:       len(replicas),
-		First4Access: !opts.NoFirst4Access,
-		Replicas:     replicas,
-		CRCOK:        doc != nil && doc.CRCOK,
-	}, nil
+	plan.First4Access = !opts.NoFirst4Access
+	plan.Copies = len(replicas)
+	plan.Replicas = replicas
+	return plan, nil
 }

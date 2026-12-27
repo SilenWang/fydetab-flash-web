@@ -10,6 +10,10 @@
 | **MASKROM** | `bcdUSB bit0=0` 且 `productName`/`serialNumber` 都为空（裸 BootROM 无名称字符串） | `ld`、`desc`、`db`（**第一条命令必须是 `db`**；此前的任何 CBW 都会被 STALL 并弄脏上电周期） |
 | **LOADER** | `bcdUSB bit0=1`，或 `bit0=0` 但 `productName`/`serialNumber` 非空（RK3588 db 后重新枚举仍报 `0x0200`，名称是 `USB-MSC` / `rockchip`） | `ld`、`desc`、`cd`、`sd`、`info`，以及完整的 `uf` 写入 |
 
+> 本机 LOADER 与 MASKROM 的 `bcdUSB` 都是 `0x0200`（bit0=0），两者不能靠 bit0 区分；名字字符串只用于本工具的
+> 模式标签。官方 `upgrade_tool` 把 `0x0200` 两种模式都当 MASKROM 走同一条路：**LOADER 起步的 `uf` 也会先做
+> Download Boot**（0x0471 / 0x0472，加载镜像自带 loader），再写。
+
 > 为什么 maskrom 下读不到信息：裸 maskrom 不接受 rockusb 的 bulk CBW，5 条只读命令的 31 字节 CBW 全部被
 > STALL（M0b 真机实测，见 `internal/rockusb/testdata/maskrom-cbw-stall.json`）。所以**上电后的第一条命令
 > 必须是 `db`**：在它成功之前，页面禁用所有会发 CBW 的按钮——真机上正是这条把上电周期弄脏、让 `db` 停在

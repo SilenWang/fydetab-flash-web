@@ -42,9 +42,16 @@
 `UF_PROBE_TRANSFER_LIMIT=1`，CLI `uf` 默认关闭、默认 128 扇区不变）；开启后按 1024 → 512 → 256 扇区
 依次在安全 LBA（`Options.ProbeLBA`，否则优先取 READ_LBA 窗口内第一个够大的 item，窗口内没有时取第一个
 够大的 item）写入确定性 pattern 并读回，采用第一个通过的大小；`Report.TransferLimit` 记录每个候选与最终值，
-全部被拒时回退 128 扇区并记 warning。**浏览器页面默认开启探测**（每次 `uf-run` 固定传
-`probeTransferLimit: true`，没有 URL 开关，也不再接受 `probeLba`；安全 LBA 由计划自动选择，窗口内优先），
-见 [usage-web.md](usage-web.md)。
+全部被拒时回退 128 扇区并记 warning。**浏览器页面不再默认开启探测**：`uf-run` 不再传
+`probeTransferLimit`，页面使用上游默认的 128 扇区（64 KiB）写入，与官方 `upgrade_tool` 不做额外探测写一致
+（官方按 `RKU_TestDeviceReady` CSW residue 协商 chunk 的路径已实现：默认 128 扇区，设备报告 shift 时按
+`16 KiB << shift` 放大，详见第 2 节）。探测仍可由 CLI 环境变量显式启用，见 [usage-web.md](usage-web.md)。
+
+按官方 `CRKUsbComm::RKU_TestDeviceReady`/`DownloadImage` 反汇编的块大小协商：`Test Device` 调用后读取
+CSW `dwResidue` 的最高字节作为 `shift`，把 16 KiB 单位左移 `shift` 位作为单次 `WRITE_LBA` 字节数
+（`16 KiB << shift`，即 `32 << shift` 扇区）；residue 为 0 或 shift 为 0 时保持默认 **128 扇区（64 KiB）**，
+结果不小于 128 扇区并 clamp 到 CBW 的 16 位扇区上限。`Simulator` 的 `SimConfig.TestDeviceResidue` 可注入
+该值用于测试。
 
 探测的判定细节（SIL-1383 真机复验后修正）：
 
@@ -76,14 +83,13 @@
 ```
 loader 自检（不碰设备）── 解析 LDR 头，supportChip 与镜像 chip 比对，不一致直接拒绝
                                               ▼
-connect ─┬─ MASKROM ──> Download Boot(ul) ──> 等待重新枚举为 LOADER
-         └─ LOADER ───────────────────────────┐
+connect ── MASKROM 或 LOADER ──> Download Boot(ul，镜像自带 loader) ──> 等待重新枚举为 LOADER
                                               ▼
                          Test Device (td) → Check Chip → Get FlashInfo
                                               ▼
-                  gpt：IDB（必要时）→ 主/备 GPT → parameter 副本 → 全部读回校验
+                  gpt：IDB（必要时）→ 主/备 GPT → parameter 副本（仅非 GPT 镜像）→ 全部读回校验
                                               ▼
-                         wl <item> × N（按目标 LBA 顺序，1–4 MiB 分块）
+                         wl <item> × N（按 RKAF 归档顺序写，1–4 MiB 分块）
                                               ▼
                          erase uncovered tails（显式策略，见第 6 节）
                                               ▼
@@ -112,8 +118,9 @@ connect ─┬─ MASKROM ──> Download Boot(ul) ──> 等待重新枚举�
 
 ## 5. gpt 阶段：IDB、分区表与 parameter
 
-`gpt` 阶段写三样东西，顺序固定：**IDB（必要时）→ 主/备 GPT → parameter 副本**，全部在第一条
-payload 之前完成。设备分区表不可信时，只写其中一部分没有意义。
+`gpt` 阶段写三样东西，顺序固定：**IDB（必要时）→ 主/备 GPT → parameter 副本（仅非 GPT 镜像）**，全部在第一条
+payload 之前完成。设备分区表不可信时，只写其中一部分没有意义。`TYPE: GPT` 镜像（官方 v23 / r132）只写主/备 GPT，
+不写 parameter 副本；详见 §5.3。
 
 ### 5.1 IDB 字节模型（先读后判，默认不覆盖）
 
@@ -172,11 +179,16 @@ v23 loader 的三段是 2048 + 73728 + 178176 = **253,952 B**，生成的 IDB �
 parameter 块不是 mtdparts 里的分区，而是主机写进磁盘开头的保留区，设备用它建立分区表：
 
 - 内容是镜像里 `parameter` 项的**原样字节**（PARM 头 + 长度 + 文本 + PARM CRC）；
-- 写 **8 份**：起始 LBA = 该项的 flash offset + `0x2000`（设备具备 first-4-access 能力时；
-  否则用 flash offset 本身），间隔 = 该项保留区扇区数 `>> 3`，每份长度 = 该块的槽位大小
-  （扇区对齐）；
-- 参考设备的值：起始 LBA `0x2000`、间隔 `0x800`、8 份 × 4 扇区。后几份会落在同一次运行
-  还要重写的 uboot 分区里，这是无害的——parameter 在 payload 之前写。
+- 是否写副本取决于 parameter 文本里的 `TYPE: GPT`（等价官方 `GetParameterGptFlag`：同一行同时含
+  `TYPE` 与 `GPT`）：
+  - **TYPE: GPT 镜像（官方 v23 / r132）不写副本**：只写主 GPT（34 扇区 @LBA 0）与备份 GPT
+    （33 扇区 @LBA N-33），等价官方 `RKA_Gpt_Download`；
+  - **非 GPT 镜像写 8 份**（等价官方 `RKA_Param_Download`）：起始 LBA = 该项的 flash offset +
+    `0x2000`（设备具备 first-4-access 能力时；否则用 flash offset 本身），间隔 = 该项保留区扇区数
+    `>> 3`，每份长度 = 该块的槽位大小（扇区对齐）。参考设备的值是起始 LBA `0x2000`、间隔 `0x800`、
+    8 份 × 4 扇区；其中副本 4–7 会落在 uboot 分区（LBA `0x4000` 起、4 MiB）内，副本 4 覆盖其起始
+    2 KiB，而 `uboot` item 在 RKAF 归档顺序里排在后面才重写。官方对 GPT 镜像正是因此不写副本。
+    （「uboot 头被覆盖 → 复位后落 MASKROM」是推断，保留到 P2 真机验证再写死。）
 
 写前检查与 mock/replay 的“跳过签名校验”开关无关（那个开关只针对设备侧的 payload 门禁）：PARM 包装
 存在、CRC 通过、块里的 mtdparts 与即将写入的 GPT 逐项一致。写后逐份读回比对。
@@ -205,7 +217,8 @@ STATE 的 64 位 `size` 高字为 1，镜像带的是**完整的 5 GiB** payload
 `uf.Simulator` 实现 `rockusb.Transport`：
 
 - LOADER 态：回答 Test Device / Chip / FlashInfo / Capability / Storage，执行 `WRITE_LBA` /
-  `ERASE_LBA` 到内存 flash，`DEVICE_RESET` 后拒绝后续传输；
+  `ERASE_LBA` 到内存 flash，`DEVICE_RESET` 后拒绝后续传输；同样接受 Download Boot 的 vendor control
+  传输（0x0471 / 0x0472），收到后标记 `booted` 并等待 `Connector.Open` 返回重枚举的 LOADER 实例；
 - MASKROM 态：像真机一样 STALL 所有 CBW，只接受 Download Boot 的 vendor control 传输，收到后
   标记 `booted`，`Connector.Open` 随后返回 LOADER 实例（共享同一块 flash）；
 - 故障注入（`--mock-fault` / `uf.SimFault`）：`timeout`（触发重试）、`failed`（CSW 失败）、
@@ -245,7 +258,7 @@ pixi run uf --mock --log uf.ndjson update.img             # 导出 JSON 日志
 - `status`：`csw-failed`（CSW status=1）、`stall`、`timeout`、`disconnect`；
 - 错帧是**粘滞**的：一旦不匹配，后续所有调用都失败，避免测试在漂移的字节序列上“通过”。
 
-`uf --replay` 用一个 session（trace 的 `device.mode`）。要回放“maskrom → Download Boot →
+`uf --replay` 用一个 session（trace 的 `device.mode`）。要回放“MASKROM 或 LOADER → Download Boot →
 重新枚举”的全过程，用 Go 的 `uf.NewReplayConnector(ReplaySession{...}, ReplaySession{...})`
 （见 `internal/uf/trace_test.go`）。
 
@@ -269,7 +282,7 @@ pixi run uf --mock --log uf.ndjson update.img             # 导出 JSON 日志
 transfer 投影成 `stage` / `length` / `durationMs`（外加 `seq` / `opName` / `status` / `note`），
 按交换采样后记录（`internal/uf/trace.go`：前 32 个交换全留，之后每留 16 个交换步长翻倍；
 重试与失败/短传输永不丢弃）。3.8 GiB、128 扇区的写入约保留 700 条传输；导出的 NDJSON 每条带
-同字段的 `meta`，header 另写 `probe`（页面固定 `enabled: true`，探测为默认行为）与本次 `transferLimit`。
+同字段的 `meta`，header 另写 `probe`（页面固定 `enabled: false`，页面不再启用探测写）与本次 `transferLimit`。
 
 ## 9. WebUSB 绑定与 loader 自检（M3b）
 
@@ -310,8 +323,10 @@ category `loader-chip-mismatch`），**一次 `Open` 都不会发生**。这是�
 
 `uf.BridgeConnector`（`internal/uf/bridge.go`）是 M3b 的绑定层：
 
-- `Open` 先 `Bridge.List()`，按模式选设备：第一次要 MASKROM，`db` 之后要 LOADER（模式判定是
-  `bcdUSB bit0` + 名称字符串回退，见 [protocol-notes.md §6](protocol-notes.md#6-设备模式判定)）；
+- `Open` 先 `Bridge.List()`，按模式选设备：`MaskromFirst` 第一次优先 MASKROM（没有时回退 LOADER），
+  Download Boot 之后要 LOADER（模式判定是 `bcdUSB bit0` + 名称字符串回退，见
+  [protocol-notes.md §6](protocol-notes.md#6-设备模式判定)）；无论起步是 MASKROM 还是 LOADER，
+  `uf` 都会先做 Download Boot；
 - 优先按页面给的 opaque `Handle` 打开（设备列表重排也不会开错板子），失败再退回到“期望模式的第一台”；
 - `Link` 从 `device.Info` 派生，页面的接口/端点扫描仍然是唯一知道 descriptor 的地方；
 - `LastSeen()` 留给页面解释“为什么没找到设备”（最常见的是重新枚举导致按实例授权失效）。
@@ -332,9 +347,10 @@ host 会话留到下一次运行。页面也消费了 worker 的 `uf-cancel` 回
 
 ## 10. 仍需真机确认的清单
 
-1. `WRITE_LBA` 的单次传输上限（默认 128 扇区）与 RK3588 loader 的实际接受值（方案 2 的
-   256 / 512 / 1024 扇区探测）、CSW 时序；页面默认探测导出的 NDJSON 里逐块看 `cbw` / `data` /
-   `csw` 的 `durationMs`（2026-12-27 真机已确认 1024 扇区 ✓、约 27.7 MiB/s，瓶颈在 data 搬运）；
+1. `WRITE_LBA` 的单次传输上限（默认 128 扇区）与官方 `RKU_TestDeviceReady` CSW residue chunk 协商
+   （`16 KiB << shift`，已按反汇编实现并 clamp 到 CBW 上限）在 RK3588 loader 上实际返回的 residue/shift、
+   CSW 时序；需要时用 CLI 显式探测（`UF_PROBE_TRANSFER_LIMIT=1`）看 `cbw` / `data` / `csw` 的
+   `durationMs`（2026-12-27 真机曾确认 1024 扇区 ✓、约 27.7 MiB/s，瓶颈在 data 搬运）；
 2. IDB 字节模型（第 5 节全部三项）；
 3. 擦除尾部是否必要/如何生效（第 6 节）；
 4. `DEVICE_RESET` 后设备重新枚举的时序与浏览器授权失效方式；

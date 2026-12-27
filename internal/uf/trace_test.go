@@ -104,11 +104,16 @@ func TestLoadTraceRejectsBadInput(t *testing.T) {
 	}
 }
 
-func TestReplayFullLoaderSession(t *testing.T) {
+func TestReplayLoaderStartSendsDownloadBootThenWrites(t *testing.T) {
 	layout := newTestLayout(t)
 	plan := layout.plan(t)
-	frames := loaderSessionFrames(t, plan, nil)
-	conn := NewReplayConnector(ReplaySession{Mode: rockusb.ModeLoader, Frames: frames})
+	// A LOADER start is now a control-transfer session (0x0471/0x0472) followed
+	// by the re-enumerated LOADER session that does the writes.
+	sessions := []ReplaySession{
+		{Mode: rockusb.ModeLoader, Frames: maskromBootFrames(t, layout.loader)},
+		{Mode: rockusb.ModeLoader, Frames: loaderSessionFrames(t, plan, nil)},
+	}
+	conn := NewReplayConnector(sessions...)
 
 	rep, err := runPlan(t, plan, layout, conn, testOptions())
 	if err != nil {
@@ -117,12 +122,39 @@ func TestReplayFullLoaderSession(t *testing.T) {
 	if !rep.OK || !rep.Reset {
 		t.Fatalf("report = %+v", rep)
 	}
-	tr := conn.Transports()[0]
-	if !tr.Done() {
-		t.Fatalf("%d recorded frames were not consumed", tr.Remaining())
+	transports := conn.Transports()
+	if len(transports) != 2 {
+		t.Fatalf("transports = %d, want a boot session and a loader session", len(transports))
 	}
-	if err := tr.Err(); err != nil {
-		t.Fatalf("replay mismatch: %v", err)
+	bootSeen := transports[0].Seen()
+	if len(bootSeen) == 0 {
+		t.Fatal("no frames were replayed from the LOADER boot session")
+	}
+	var saw471, saw472 bool
+	for _, f := range bootSeen {
+		if f.Kind != FrameControlOut || f.Request == nil {
+			t.Fatalf("first session frame = %+v, want control-out", f)
+		}
+		switch *f.Request {
+		case int(rockusb.RequestIndex471):
+			saw471 = true
+		case int(rockusb.RequestIndex472):
+			saw472 = true
+		}
+	}
+	if !saw471 || !saw472 {
+		t.Fatalf("boot session requests = %+v, want both 0x0471 and 0x0472", bootSeen)
+	}
+	for i, tr := range transports {
+		if !tr.Done() {
+			t.Fatalf("session %d did not consume every frame (%d left)", i, tr.Remaining())
+		}
+		if err := tr.Err(); err != nil {
+			t.Fatalf("session %d replay error: %v", i, err)
+		}
+	}
+	if rep.Device.ReenumAttempts != 1 {
+		t.Fatalf("re-enumeration attempts = %d, want 1", rep.Device.ReenumAttempts)
 	}
 	if rep.BytesWritten != plan.GPTStageBytes()+layout.bootBytes+layout.stateBytes {
 		t.Fatalf("bytes written = %d", rep.BytesWritten)

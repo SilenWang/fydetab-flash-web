@@ -182,6 +182,10 @@ type Options struct {
 	// first non-skipped item large enough to hold the largest probe candidate
 	// (1024 sectors).
 	ProbeLBA uint32
+	// transferLimitExplicit records whether TransferSectors was set by the
+	// caller; when it was not, a Test Device CSW residue may negotiate the
+	// official 16 KiB<<shift chunk size.
+	transferLimitExplicit bool
 	// IDB overrides the IDB byte model. nil means NewRK28RC4Model().
 	IDB IDBModel
 	// RewriteIDB forces a rebuild of the IDB at LBA 64 even when the device
@@ -231,6 +235,7 @@ func (o Options) normalize() (Options, []string) {
 	if o.Retries < 0 {
 		o.Retries = 0
 	}
+	o.transferLimitExplicit = o.TransferSectors > 0
 	switch {
 	case o.TransferSectors == 0:
 		o.TransferSectors = MaxTransferSectors

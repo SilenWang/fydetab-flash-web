@@ -84,8 +84,12 @@ type Document struct {
 	Fields         map[string]string `json:"fields"`
 	Cmdline        string            `json:"cmdline"`
 	UUIDs          map[string]string `json:"uuids,omitempty"`
-	Partitions     []Partition       `json:"partitions"`
-	Warnings       []string          `json:"warnings,omitempty"`
+	// GPT is the image's TYPE: GPT flag (upgrade_tool GetParameterGptFlag):
+	// some line carries both "TYPE" and "GPT". For such images the host
+	// writes only the primary/backup GPT and no parameter replicas.
+	GPT        bool        `json:"gptFlag"`
+	Partitions []Partition `json:"partitions"`
+	Warnings   []string    `json:"warnings,omitempty"`
 }
 
 // Parse accepts either a PARM-wrapped parameter partition or raw text.
@@ -114,6 +118,7 @@ func Parse(data []byte) (*Document, error) {
 		content = trimmed
 	}
 	doc.Raw = string(content)
+	doc.GPT = hasGPTFlag(doc.Raw)
 
 	fields, uuids := parseFields(doc.Raw)
 	doc.Fields = fields
@@ -145,6 +150,17 @@ func Parse(data []byte) (*Document, error) {
 		}
 	}
 	return doc, nil
+}
+
+// hasGPTFlag mirrors upgrade_tool's GetParameterGptFlag: a line that
+// contains both "TYPE" and "GPT" marks the parameter as GPT-based.
+func hasGPTFlag(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "TYPE") && strings.Contains(line, "GPT") {
+			return true
+		}
+	}
+	return false
 }
 
 func trimNUL(b []byte) []byte {
