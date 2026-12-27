@@ -145,6 +145,7 @@ test('the page modules keep no copy of their own', () => {
     'i18n.js',
     'images.js',
     'logs.js',
+    'log-export.js',
     'preflight.js',
     'usb-host.js',
     'verify.js',

@@ -16,6 +16,7 @@ import { createBridge } from './bridge.js';
 import { createMockHost } from './mock-host.js';
 import { CBW_LENGTH, CBW_SIGNATURE, CSW_LENGTH } from './protocol.js';
 import { openZipImage, summarizePackage } from './zip-source.js';
+import { createLogExporter } from './log-export.js';
 
 // WRITE_LBA is deliberately absent from protocol.js's read-only command table;
 // the write path declares its opcode in internal/uf/write.go. worker.js only
@@ -29,6 +30,7 @@ let hostMode = 'usb';
 let mock = null;
 let rpcSeq = 0;
 let demoImageCache = null;
+let logExporter = null;
 const pendingRpc = new Map();
 
 function post(message, transfer) {
@@ -314,7 +316,15 @@ function waitForAPI(timeoutMs = 5000) {
   });
 }
 
+function logExportCore() {
+  if (!logExporter) logExporter = createLogExporter({ core: globalThis.rk3588 });
+  return logExporter;
+}
+
 function installHost(mode) {
+  // Re-binding the bridge (mode switch) replaces the core's session, so the
+  // exporter must be rebuilt around the current globalThis.rk3588.
+  logExporter = null;
   hostMode = mode;
   if (mode === 'mock') {
     mock = createMockHost({ onLog: log });
@@ -419,6 +429,22 @@ self.onmessage = async (event) => {
         if (!globalThis.rk3588) throw new Error('core is not ready');
         const source = await resolveImage({ demo: true });
         post({ type: 'demo-image', id: msg.id, payload: { name: source.name, size: source.size } });
+        return;
+      }
+      case 'log-export': {
+        // P8: read-only export of /thoriumos-debug-logs from STATE. The core
+        // streams zip chunks through onChunk; the assembled Blob travels back
+        // with the result (Blobs structured-clone by reference).
+        if (!globalThis.rk3588) throw new Error('core is not ready');
+        const result = await logExportCore().run(msg.opts ?? {}, {
+          onEvent: (kind, payload) => post({ type: 'log-export-event', id: msg.id, kind, payload }),
+        });
+        post({ type: 'log-export-result', id: msg.id, result });
+        return;
+      }
+      case 'log-export-cancel': {
+        if (globalThis.rk3588) logExportCore().cancel();
+        post({ type: 'log-export-cancel', id: msg.id, result: { ok: true } });
         return;
       }
       case 'close': {

@@ -112,6 +112,16 @@ type Result struct {
 	Error     *ErrorPayload      `json:"error,omitempty"`
 }
 
+// Errors a read-only session request can return before any transfer happens.
+var (
+	// ErrNoDevice means no 0x2207 device is listed (or one is selected that
+	// left the bus).
+	ErrNoDevice = errors.New("device: no device is listed")
+	// ErrNotLoader means the board is in MASKROM: its BootROM STALLs the CBW
+	// every READ_LBA needs, so the caller must ask for a Download Boot first.
+	ErrNotLoader = errors.New("device: READ_LBA needs LOADER mode")
+)
+
 // Commands is the complete command surface. There is deliberately no write,
 // erase, reset or flash command at this stage; TestNoFlashWriteCommands keeps
 // it that way.
@@ -614,6 +624,43 @@ func (s *Shell) recordTransfer(t rockusb.Transfer) {
 	t.Seq = s.seq
 	s.transfers = append(s.transfers, t)
 }
+
+// ReadSession opens the current device for a read-only LBA stream and returns
+// it with the mode it was found in. The page only calls this when the user
+// asked to read the STATE partition; the session has no write path.
+//
+// It refreshes the device list once, so a board that was plugged in after the
+// page loaded is usable without pressing "refresh" first, and selects the sole
+// device the way `ld` does.
+func (s *Shell) ReadSession() (*rockusb.Session, rockusb.MediaMode, error) {
+	s.refreshAwaiting()
+	if _, ok := s.currentDevice(); !ok {
+		if raw, err := s.bridge.List(); err == nil {
+			list := s.reg.Replace(raw)
+			if s.current == 0 && len(list) == 1 {
+				s.current = list[0].DevNo
+			}
+		}
+	}
+	dev, ok := s.currentDevice()
+	if !ok {
+		if s.reg.Len() > 0 {
+			return nil, rockusb.ModeUnknown, fmt.Errorf("%w: %d devices are listed; choose one first", ErrNoDevice, s.reg.Len())
+		}
+		return nil, rockusb.ModeUnknown, ErrNoDevice
+	}
+	if dev.Mode != rockusb.ModeLoader {
+		return nil, dev.Mode, ErrNotLoader
+	}
+	sess, err := s.openSession(dev.DevNo)
+	if err != nil {
+		return nil, dev.Mode, err
+	}
+	return sess, dev.Mode, nil
+}
+
+// EndReadSession releases the session ReadSession opened.
+func (s *Shell) EndReadSession() { s.closeSession() }
 
 // Close releases the device when the page unloads or the user disconnects.
 func (s *Shell) Close() {

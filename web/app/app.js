@@ -40,6 +40,7 @@ import {
   selectedDevice,
 } from './devices.js';
 import { createLogStore } from './logs.js';
+import { failureKey, LOG_ZIP_NAME } from './log-export.js';
 import { createWakeLock, WAKE_STATUS } from './wake-lock.js';
 import { applyDocument, hasMessage, resolveLocale, setLocale, t } from './i18n.js';
 import { LOGOS } from './brand.js';
@@ -55,7 +56,7 @@ const $ = (id) => document.getElementById(id);
 
 // Displayed in the first log line so a stale browser cache is easy to spot.
 // Must match the service worker cache version in sw.js (checked by pwa.test).
-const APP_VERSION = 'm4b-23';
+const APP_VERSION = 'm4b-24';
 
 // `pixi run dev` serves on a loopback host. A service worker there would keep
 // serving cached static files (cache-first) after the local source changed, so
@@ -145,6 +146,15 @@ const ui = {
   wakeStatus: $('wake-status'),
   wakeStatusText: $('wake-status-text'),
 
+  // 4 · debug log export (P8: read-only STATE export)
+  logExportRow: $('log-export'),
+  logExportButton: $('btn-export-device-logs'),
+  logExportStatus: $('log-export-status'),
+  logExportProgress: $('log-export-progress'),
+  logExportBar: $('log-export-bar'),
+  logExportText: $('log-export-text'),
+  logExportCancel: $('btn-cancel-log-export'),
+
   // 4 · log
   logLines: $('log-lines'),
   logCount: $('log-count'),
@@ -215,6 +225,20 @@ const state = {
   dbDone: false,
   ufRunning: false,
   ufProgress: 0,
+  // P8: one read-only export at a time; the numbers are what the progress line
+  // renders (bytes read from the device, not bytes in the zip).
+  logExport: {
+    running: false,
+    phase: '',
+    percent: 0,
+    bytesDone: 0,
+    bytesTotal: 0,
+    filesDone: 0,
+    filesTotal: 0,
+    readBytes: 0,
+    readBlocks: 0,
+    cacheHits: 0,
+  },
   writeDone: false,
   // The WRITE_LBA probe outcome of the last run (Report.TransferLimit); nil
   // before the first run or when the run stopped before probing, so the
@@ -334,9 +358,8 @@ function initLogPanel() {
   renderLogCount();
 }
 
-/** downloadBlob is the one place a Blob becomes a file on disk. */
-function downloadBlob(name, text, type) {
-  const blob = new Blob([text], { type });
+/** downloadBinary is the one place a Blob becomes a file on disk. */
+function downloadBinary(name, blob) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -345,6 +368,11 @@ function downloadBlob(name, text, type) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+/** downloadBlob hands text (the NDJSON log) to the same downloader. */
+function downloadBlob(name, text, type) {
+  downloadBinary(name, new Blob([text], { type }));
 }
 
 function stamp() {
@@ -439,6 +467,18 @@ function onWorkerMessage(event) {
       // The cancel acknowledgement has no panel to render. Settle the pending
       // request so it does not sit until its 15 s timeout and log a fake
       // "core did not answer" error over a cancel that did work.
+      settle(msg);
+      break;
+    case 'log-export-event':
+      renderLogExportEvent(msg);
+      break;
+    case 'log-export-result':
+      settle(msg);
+      applyLogExportResult(msg.result);
+      break;
+    case 'log-export-cancel':
+      // Acknowledgement only: the running export reports its own end through
+      // log-export-result (ok:false, kind 'cancelled').
       settle(msg);
       break;
     case 'uf-event':
@@ -1509,6 +1549,133 @@ function renderReconnect() {
 }
 
 // ---------------------------------------------------------------------------
+// P8 · Debug log export (read-only, from the STATE partition over the loader)
+// ---------------------------------------------------------------------------
+
+function renderLogExport() {
+  const le = state.logExport;
+  const hasDevice = state.deviceRows.length > 0;
+  const busy = state.busy || state.ufRunning || le.running;
+  ui.logExportRow.hidden = !hasDevice;
+  ui.logExportButton.disabled = busy || !hasDevice || !state.ready;
+  ui.logExportProgress.hidden = !le.running;
+  ui.logExportCancel.hidden = !le.running;
+  ui.logExportCancel.disabled = !le.running;
+  if (!le.running) return;
+  const percent = Math.max(0, Math.min(100, le.percent ?? 0));
+  ui.logExportBar.style.width = `${percent.toFixed(1)}%`;
+  ui.logExportText.textContent = logExportProgressText(le);
+}
+
+function logExportProgressText(le) {
+  if (le.phase === 'read') {
+    return t('logexport.readProgress', {
+      read: formatBytes(le.readBytes ?? 0),
+      blocks: le.readBlocks ?? 0,
+      hits: le.cacheHits ?? 0,
+    });
+  }
+  const phase = le.phase === 'done' ? t('logexport.phase.done') : t('logexport.phase.write');
+  const body = t('logexport.progress', {
+    percent: (le.percent ?? 0).toFixed(1),
+    done: formatBytes(le.bytesDone ?? 0),
+    total: formatBytes(le.bytesTotal ?? 0),
+    files: `${le.filesDone ?? 0}/${le.filesTotal ?? 0}`,
+  });
+  return `${phase} · ${body}`;
+}
+
+function renderLogExportEvent(msg) {
+  const payload = msg.payload ?? {};
+  if (msg.kind === 'event') {
+    const level = payload.level === 'warn' ? 'warn' : payload.level === 'error' ? 'error' : 'info';
+    log.add(level, 'logs', payload.message);
+    return;
+  }
+  if (msg.kind !== 'progress') return;
+  const le = state.logExport;
+  le.phase = payload.phase ?? le.phase;
+  if (typeof payload.percent === 'number') le.percent = payload.percent;
+  if (typeof payload.bytesDone === 'number') le.bytesDone = payload.bytesDone;
+  if (typeof payload.bytesTotal === 'number') le.bytesTotal = payload.bytesTotal;
+  if (typeof payload.filesDone === 'number') le.filesDone = payload.filesDone;
+  if (typeof payload.filesTotal === 'number') le.filesTotal = payload.filesTotal;
+  const stats = payload.readStats ?? {};
+  if (typeof stats.bytesRead === 'number') le.readBytes = stats.bytesRead;
+  if (typeof stats.blocksRead === 'number') le.readBlocks = stats.blocksRead;
+  if (typeof stats.cacheHits === 'number') le.cacheHits = stats.cacheHits;
+  renderLogExport();
+}
+
+async function startLogExport() {
+  if (state.logExport.running || !state.ready) return;
+  if (state.deviceRows.length === 0) {
+    setBanner(t('logexport.noDevice'), 'warn');
+    return;
+  }
+  state.logExport = {
+    running: true,
+    phase: 'read',
+    percent: 0,
+    bytesDone: 0,
+    bytesTotal: 0,
+    filesDone: 0,
+    filesTotal: 0,
+    readBytes: 0,
+    readBlocks: 0,
+    cacheHits: 0,
+  };
+  renderLogExport();
+  updateButtons();
+  log.info('logs', t('logexport.started'));
+  try {
+    // A 20 MiB file is a single READ_LBA chunk per 64 KiB over USB; a large
+    // tree legitimately takes minutes, so the RPC deadline is an hour rather
+    // than the 10 minutes a flash run uses.
+    // The result is rendered by onWorkerMessage ('log-export-result'); only a
+    // transport-level rejection is handled here, so a finished export is
+    // downloaded exactly once.
+    await request({ type: 'log-export', opts: {} }, { timeoutMs: 3600000 });
+  } catch (err) {
+    state.logExport.running = false;
+    log.error('logs', t('logexport.failedBanner', { reason: err.message }));
+    setBanner(t('logexport.failedBanner', { reason: err.message }), 'error');
+    renderLogExport();
+    updateButtons();
+  }
+}
+
+function applyLogExportResult(result) {
+  state.logExport.running = false;
+  renderLogExport();
+  updateButtons();
+  if (result?.ok) {
+    if (result.blob) downloadBinary(LOG_ZIP_NAME, result.blob);
+    const exportReport = result.export ?? {};
+    log.info(
+      'logs',
+      t('logexport.done', {
+        size: formatBytes(result.zipBytes ?? result.chunkBytes ?? 0),
+        files: exportReport.files ?? 0,
+        duration: formatDuration((result.durationMs ?? 0) / 1000),
+      }),
+    );
+    setBanner(t('logexport.doneBanner'), 'info');
+    return;
+  }
+  const error = result?.error ?? { kind: 'internal' };
+  const reason = t(failureKey(error.kind));
+  log.error('logs', `${t('logexport.failedBanner', { reason })}${error.detail ? ` — ${error.detail}` : ''}`);
+  setBanner(t('logexport.failedBanner', { reason }), 'error');
+}
+
+function cancelLogExport() {
+  if (!state.logExport.running) return;
+  log.warn('logs', t('logexport.cancelSent'));
+  request({ type: 'log-export-cancel' }, { timeoutMs: 15000 }).catch((err) => reportError(err.message));
+}
+
+// ---------------------------------------------------------------------------
 // 4 · Write
 // ---------------------------------------------------------------------------
 
@@ -1891,6 +2058,7 @@ function updateButtons(precomputed) {
   ui.cancelWrite.hidden = !state.ufRunning;
   ui.eraseMode.disabled = state.ufRunning;
   ui.eraseConfirm.disabled = state.ufRunning;
+  renderLogExport();
 
   renderCtaHint(result);
 }
@@ -2159,6 +2327,8 @@ function wireEvents() {
     renderChecklist();
   });
 
+  ui.logExportButton.addEventListener('click', startLogExport);
+  ui.logExportCancel.addEventListener('click', cancelLogExport);
   ui.exportLog.addEventListener('click', exportLog);
   ui.toggleLog.addEventListener('click', () => setLogOpen(ui.logBody.hidden));
 

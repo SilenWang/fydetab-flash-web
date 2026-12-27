@@ -44,6 +44,9 @@ func main() {
 	// M4b: structure + checksum verification with progress, so the page can
 	// say what it checked and how long it took instead of guessing.
 	set("ufVerify", js.FuncOf(ufVerify))
+	// P8: read-only export of the STATE partition's debug logs over READ_LBA.
+	set("logExport", js.FuncOf(logExport))
+	set("logExportCancel", js.FuncOf(logExportCancel))
 	set("imageLoader", js.FuncOf(imageLoader))
 	set("demoImage", js.FuncOf(demoImage))
 	set("close", js.FuncOf(closeDevice))
