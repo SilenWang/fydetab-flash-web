@@ -12,8 +12,12 @@
 //   - a loader that is not the image's own is rejected by the BootROM at
 //     index 0, which looks like a cable fault — so the loader must match the
 //     image's chip before anything is sent;
-//   - the STATE tail (5 GiB partition, ~1 GiB payload) is never erased
-//     implicitly: the operator picks none/fill/erase-lba and confirms it.
+//   - official upgrade_tool classifies a bcdUSB=0x0200 board as MASKROM and
+//     runs Download Boot from a LOADER start too; the runner always loads the
+//     image's own loader first (SIL-1389), so the LOADER item must say that a
+//     Download Boot + re-authorisation still happen rather than "no db needed";
+//   - the uncovered partition tails are never erased implicitly: the operator
+//     picks none/fill/erase-lba and confirms it.
 //
 // Every label and detail comes from ./i18n.js. `evaluatePreflight` accepts a
 // `t` in its input so a caller (or a test) can pin a language explicitly; the
@@ -306,7 +310,9 @@ export function evaluatePreflight(input = {}) {
     });
   }
 
-  // 4. Hard rule: db is the first command after power-on.
+  // 4. Hard rule: db is the first command after power-on. Starting from
+  // LOADER still sends Download Boot with the image's own loader (SIL-1389),
+  // so the item passes while saying a re-enumeration/re-authorisation follows.
   const loaderReady = loader && (loader.chipCheck === 'ok' || loader.chipCheck === 'unknown');
   if (isLoader(device)) {
     items.push({
