@@ -1569,11 +1569,13 @@ function renderReconnect() {
   const cause =
     r.cause === 'db'
       ? t('reconnect.cause.db')
-      : r.cause === 'unplug'
-        ? t('reconnect.cause.unplug')
-        : r.cause === 'error'
-          ? t('reconnect.cause.error')
-          : t('reconnect.cause.unknown');
+      : r.cause === 'maskrom'
+        ? t('reconnect.cause.maskrom')
+        : r.cause === 'unplug'
+          ? t('reconnect.cause.unplug')
+          : r.cause === 'error'
+            ? t('reconnect.cause.error')
+            : t('reconnect.cause.unknown');
   const steps = [cause, t('reconnect.step.check'), t('reconnect.step.auto')];
   if (r.attempts >= 3) steps.push(t('reconnect.step.cable'));
   ui.reconnectSteps.replaceChildren(
@@ -2038,14 +2040,24 @@ function renderUfEvent(msg) {
   if (msg.kind === 'event') {
     const level = payload.level === 'warn' ? 'warn' : payload.level === 'error' ? 'error' : 'info';
     log.add(level, 'write', payload.message);
-    // The core is waiting for the board to come back as LOADER: show the
-    // re-authorize prompt now, not when the wait times out (SIL-1383).
+    // A db re-enumeration reconnects the board as LOADER, but the new USB
+    // instance is not authorised yet: keep the re-authorize prompt up while
+    // the core is still waiting for it.
     if (payload.tag === 'reenum-wait') {
       state.reconnect.waitingLoader = true;
       markReconnect('db');
     } else if (payload.tag === 'reenum-done') {
       state.reconnect.waitingLoader = false;
       clearReconnect('db-complete');
+    } else if (payload.tag === 'maskrom-wait') {
+      // A LOADER start sends DEVICE_RESET(subcode 3) and the board comes back
+      // as the bare MASKROM: the page asks for a new authorisation before
+      // Download Boot runs from MASKROM (SIL-1445).
+      state.reconnect.waitingLoader = true;
+      markReconnect('maskrom');
+    } else if (payload.tag === 'maskrom-done') {
+      state.reconnect.waitingLoader = false;
+      clearReconnect('maskrom-complete');
     }
   } else if (msg.kind === 'progress') {
     state.ufProgress = payload.percent ?? 0;
@@ -2562,7 +2574,15 @@ function wireEvents() {
     state.dbDone = false;
     // A disconnect while the core is waiting for the LOADER is the expected
     // mode switch, not a failed write.
-    markReconnect(state.ufRunning ? (state.reconnect.waitingLoader ? 'db' : 'error') : 'unplug');
+    markReconnect(
+      state.ufRunning
+        ? state.reconnect.waitingLoader
+          ? state.reconnect.cause === 'maskrom'
+            ? 'maskrom'
+            : 'db'
+          : 'error'
+        : 'unplug',
+    );
     await rediscoverDevices();
   });
 

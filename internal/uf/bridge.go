@@ -87,7 +87,41 @@ func (c *BridgeConnector) Open(ctx context.Context) (rockusb.Transport, rockusb.
 		c.record(listed, err)
 		return nil, rockusb.Link{}, err
 	}
+	return c.openSelected(ctx, target, listed)
+}
 
+// OpenMode opens a device in exactly the requested mode. The runner uses it
+// for the LOADER -> MASKROM reset and for waiting for the LOADER after
+// Download Boot, where Open's "first MASKROM, then LOADER" heuristic would
+// select the wrong instance.
+func (c *BridgeConnector) OpenMode(ctx context.Context, want rockusb.MediaMode) (rockusb.Transport, rockusb.Link, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, rockusb.Link{}, err
+	}
+	if c.Bridge == nil {
+		return nil, rockusb.Link{}, fmt.Errorf("uf: no device bridge bound")
+	}
+	raw, err := c.Bridge.List()
+	if err != nil {
+		c.record(nil, err)
+		return nil, rockusb.Link{}, fmt.Errorf("列出设备失败: %w", err)
+	}
+	listed := make([]deviceapi.Info, 0, len(raw))
+	for i, item := range raw {
+		listed = append(listed, item.Info(i+1))
+	}
+	c.record(listed, nil)
+
+	target, ok := c.pick(listed, want)
+	if !ok {
+		err := fmt.Errorf("没有处于 %s 的 Rockchip 设备（已看到：%s）", want, describeModes(listed))
+		c.record(listed, err)
+		return nil, rockusb.Link{}, err
+	}
+	return c.openSelected(ctx, target, listed)
+}
+
+func (c *BridgeConnector) openSelected(ctx context.Context, target deviceapi.Info, listed []deviceapi.Info) (rockusb.Transport, rockusb.Link, error) {
 	tr, err := c.Bridge.Open(target.DevNo, target.Handle)
 	if err != nil {
 		c.record(listed, err)

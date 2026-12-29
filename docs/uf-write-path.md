@@ -23,7 +23,7 @@
 |---|---:|---|---:|---:|---|
 | `WRITE_LBA` | `0x15` | host→device | `sectors * 512` | `0x0a` | `dwAddress = 起始 LBA`、`usLength = 扇区数`、`ucReserved = 0`（`RWMETHOD_IMAGE`） |
 | `ERASE_LBA` | `0x25` | 无 | `0` | `0x0a` | `dwAddress`、`usLength` |
-| `DEVICE_RESET` | `0xFF` | 无 | `0` | `0x06` | `ucReserved = 0`（`RST_NONE_SUBCODE`） |
+| `DEVICE_RESET` | `0xFF` | 无 | `0` | `0x06` | `ucReserved` 是 reset subcode：0=`RST_NONE_SUBCODE`（收尾 `rd`）、3=`RST_RESETMASKROM_SUBCODE`（LOADER → MASKROM） |
 | `TEST_UNIT_READY` | `0x00` | 无 | `0` | `0x06` | 预检 “Test Device” |
 
 31 字节 CBW 的偏移与 `docs/protocol-notes.md` 第 2 节一致，写路径额外使用：
@@ -83,7 +83,8 @@ CSW `dwResidue` 的最高字节作为 `shift`，把 16 KiB 单位左移 `shift` 
 ```
 loader 自检（不碰设备）── 解析 LDR 头，supportChip 与镜像 chip 比对，不一致直接拒绝
                                               ▼
-connect ── MASKROM 或 LOADER ──> Download Boot(ul，镜像自带 loader) ──> 等待重新枚举为 LOADER
+connect ── MASKROM ──────────────> Download Boot(ul，镜像自带 loader) ──> 等待重新枚举为 LOADER
+   └──── LOADER ──> DEVICE_RESET(subcode=3) ──> 等待裸 MASKROM ──> Download Boot ──> 等待 LOADER
                                               ▼
                          Test Device (td) → Check Chip → Get FlashInfo
                                               ▼
@@ -101,9 +102,12 @@ connect ── MASKROM 或 LOADER ──> Download Boot(ul，镜像自带 loader
 
 ### 失败、重新枚举与续跑
 
-- Download Boot 完成后设备会重新枚举。runner 轮询 `Connector.Open` 直到看到 LOADER
-  （`--` 默认 20 s）；浏览器授权绑定 USB 实例，通常需要用户再点一次“授权设备”，所以超时提示
-  直接写明这一点。
+- LOADER 起步先发 `DEVICE_RESET(subcode=3)`（`RST_RESETMASKROM_SUBCODE`），轮询 `Connector.OpenMode`
+  直到看到裸 MASKROM；0x0471/0x0472 只发给 MASKROM。真机上向运行中的 LOADER 发这两个 BootROM 请求会
+  让平板重启而不是重枚举（SIL-1445）。
+- Download Boot 完成后设备会重新枚举。runner 轮询 `Connector.OpenMode(LOADER)` 直到看到 LOADER
+  （默认 20 s）；浏览器授权绑定 USB 实例，通常需要用户再点一次“授权设备”，所以超时提示
+  直接写明这一点。两次等待都会给页面发 `maskrom-wait`/`reenum-wait` 标签。
 - device 掉线 / CSW failed / 超时耗尽时，`RunError` 带：
   - `phase` / `item` / `lba` / `sectors` / `attempt`；
   - `completedItems`（已经完整写完的 item）；
@@ -258,9 +262,10 @@ pixi run uf --mock --log uf.ndjson update.img             # 导出 JSON 日志
 - `status`：`csw-failed`（CSW status=1）、`stall`、`timeout`、`disconnect`；
 - 错帧是**粘滞**的：一旦不匹配，后续所有调用都失败，避免测试在漂移的字节序列上“通过”。
 
-`uf --replay` 用一个 session（trace 的 `device.mode`）。要回放“MASKROM 或 LOADER → Download Boot →
-重新枚举”的全过程，用 Go 的 `uf.NewReplayConnector(ReplaySession{...}, ReplaySession{...})`
-（见 `internal/uf/trace_test.go`）。
+`uf --replay` 用一个 session（trace 的 `device.mode`）。要回放完整启动过程，用 Go 的
+`uf.NewReplayConnector(ReplaySession{...}, ...)`（见 `internal/uf/trace_test.go`）：MASKROM 起步是
+`MASKROM(boot) → LOADER(write)` 两个 session；LOADER 起步是
+`LOADER(DEVICE_RESET subcode 3) → MASKROM(boot) → LOADER(write)` 三个 session。
 
 ## 8. JSON 日志（`uf-log/1`）
 
@@ -323,10 +328,11 @@ category `loader-chip-mismatch`），**一次 `Open` 都不会发生**。这是�
 
 `uf.BridgeConnector`（`internal/uf/bridge.go`）是 M3b 的绑定层：
 
-- `Open` 先 `Bridge.List()`，按模式选设备：`MaskromFirst` 第一次优先 MASKROM（没有时回退 LOADER），
-  Download Boot 之后要 LOADER（模式判定是 `bcdUSB bit0` + 名称字符串回退，见
-  [protocol-notes.md §6](protocol-notes.md#6-设备模式判定)）；无论起步是 MASKROM 还是 LOADER，
-  `uf` 都会先做 Download Boot；
+- `Open` 先 `Bridge.List()`，按模式选设备：`MaskromFirst` 第一次优先 MASKROM（没有时回退 LOADER）；
+  `OpenMode` 只接受指定模式，供 runner 在 LOADER → MASKROM 复位后等裸 MASKROM、以及 Download Boot 后
+  等 LOADER（模式判定是 `bcdUSB bit0` + 名称字符串回退，见
+  [protocol-notes.md §6](protocol-notes.md#6-设备模式判定)）；
+- LOADER 起步先 `DEVICE_RESET(subcode=3)` 再等 MASKROM，`0x0471/0x0472` 只发给 MASKROM；
 - 优先按页面给的 opaque `Handle` 打开（设备列表重排也不会开错板子），失败再退回到“期望模式的第一台”；
 - `Link` 从 `device.Info` 派生，页面的接口/端点扫描仍然是唯一知道 descriptor 的地方；
 - `LastSeen()` 留给页面解释“为什么没找到设备”（最常见的是重新枚举导致按实例授权失效）。

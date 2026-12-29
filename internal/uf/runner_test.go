@@ -152,6 +152,54 @@ func TestRunMaskromBootsThenReenumerates(t *testing.T) {
 	}
 }
 
+func TestRunLoaderStartTimesOutWhenMaskromNeverAppears(t *testing.T) {
+	layout := newTestLayout(t)
+	plan := layout.plan(t)
+	conn := NewReplayConnector(ReplaySession{Mode: rockusb.ModeLoader, Frames: resetSessionFrames()})
+	opts := testOptions()
+	opts.ReenumTimeout = 50 * time.Millisecond
+	opts.ReenumPoll = 10 * time.Millisecond
+	var events []Event
+	opts.Event = func(ev Event) { events = append(events, ev) }
+
+	rep, err := runPlan(t, plan, layout, conn, opts)
+	if err == nil {
+		t.Fatalf("run from a LOADER that never reset to MASKROM must fail, report=%+v", rep)
+	}
+	rerr, ok := err.(*RunError)
+	if !ok || rerr.Code != rockusb.ErrDeviceNotSupport {
+		t.Fatalf("error = %v, want ERR_DEVICE_NOT_SUPPORT", err)
+	}
+	if !strings.Contains(rerr.Hint, "MASKROM") {
+		t.Errorf("hint = %q, want the manual MASKROM instruction", rerr.Hint)
+	}
+	if rep.Device.ResetToMaskromAttempts != 0 || rep.Device.ReenumAttempts != 0 {
+		t.Errorf("attempts = reset:%d reenum:%d, want 0 and 0",
+			rep.Device.ResetToMaskromAttempts, rep.Device.ReenumAttempts)
+	}
+	transports := conn.Transports()
+	if len(transports) != 1 {
+		t.Fatalf("transports = %d, want only the reset session", len(transports))
+	}
+	for _, f := range transports[0].Seen() {
+		if f.Kind == FrameControlOut {
+			t.Fatalf("0x0471/0x0472 was sent to the running LOADER: %+v", f)
+		}
+	}
+	var wait, done bool
+	for _, ev := range events {
+		switch ev.Tag {
+		case EventTagMaskromWait:
+			wait = true
+		case EventTagMaskromDone:
+			done = true
+		}
+	}
+	if !wait || done {
+		t.Errorf("maskrom tags = wait:%t done:%t, want wait only", wait, done)
+	}
+}
+
 // closeCountingConnector counts conn.Close calls so a test can tell whether a
 // run that ended without a device wrapper still closed the connector.
 type closeCountingConnector struct {

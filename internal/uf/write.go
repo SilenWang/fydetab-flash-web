@@ -79,6 +79,10 @@ const (
 	MaxLBA = 0xFFFFFFFF
 	// ResetSubcodeNone is RST_NONE_SUBCODE.
 	ResetSubcodeNone byte = 0
+	// ResetSubcodeMaskrom is RST_RESETMASKROM_SUBCODE (RKComm.h): the
+	// DEVICE_RESET subcode that asks a running LOADER to reboot into
+	// MASKROM instead of the normal system.
+	ResetSubcodeMaskrom byte = 3
 	// methodImage is RWMETHOD_IMAGE, the only write method upgrade_tool uses
 	// for uf. RWMETHOD_LBA exists upstream for other flows.
 	methodImage byte = 0
@@ -682,9 +686,17 @@ func (w *writer) readExchange(ctx context.Context, lba uint32, sectors uint16, a
 	return data, nil
 }
 
-// Reset issues DEVICE_RESET (`rd`). The device drops off the bus afterwards.
+// Reset issues DEVICE_RESET (`rd`, subcode 0). The device drops off the bus
+// afterwards.
 func (w *writer) Reset(ctx context.Context) error {
-	return w.command(ctx, OpDeviceReset, 0, 0, nil)
+	return w.commandWithSubcode(ctx, OpDeviceReset, 0, 0, nil, ResetSubcodeNone)
+}
+
+// ResetWithSubcode issues DEVICE_RESET with an explicit CBWCB subcode. The
+// only other value the upgrade path uses is ResetSubcodeMaskrom (3), which
+// makes a LOADER reboot into MASKROM.
+func (w *writer) ResetWithSubcode(ctx context.Context, subcode byte) error {
+	return w.commandWithSubcode(ctx, OpDeviceReset, 0, 0, nil, subcode)
 }
 
 // command runs one exchange, retrying timeouts and transient USB transfer
@@ -695,13 +707,17 @@ func (w *writer) Reset(ctx context.Context) error {
 // bytes. A STALL or a failed CSW is the device answering "no" and is never
 // retried.
 func (w *writer) command(ctx context.Context, op Op, lba uint32, sectors uint16, payload []byte) error {
+	return w.commandWithSubcode(ctx, op, lba, sectors, payload, methodImage)
+}
+
+func (w *writer) commandWithSubcode(ctx context.Context, op Op, lba uint32, sectors uint16, payload []byte, subCode byte) error {
 	attempts := w.retries + 1
 	if attempts < 1 {
 		attempts = 1
 	}
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		err := w.exchange(ctx, op, lba, sectors, payload, attempt)
+		err := w.exchange(ctx, op, lba, sectors, payload, subCode, attempt)
 		if err == nil {
 			return nil
 		}
@@ -713,15 +729,11 @@ func (w *writer) command(ctx context.Context, op Op, lba uint32, sectors uint16,
 	return lastErr
 }
 
-func (w *writer) exchange(ctx context.Context, op Op, lba uint32, sectors uint16, payload []byte, attempt int) error {
+func (w *writer) exchange(ctx context.Context, op Op, lba uint32, sectors uint16, payload []byte, subCode byte, attempt int) error {
 	if err := ctx.Err(); err != nil {
 		return w.errFor(op, "cancel", lba, sectors, attempt, err)
 	}
 
-	subCode := methodImage
-	if op == OpDeviceReset {
-		subCode = ResetSubcodeNone
-	}
 	cbw, err := encodeCommandCBW(w.nextTag(), op, lba, sectors, uint32(len(payload)), subCode, w.limitSectors())
 	if err != nil {
 		return &Error{Code: rockusb.ErrDeviceNotSupport, CodeName: rockusb.ErrDeviceNotSupport.String(),
