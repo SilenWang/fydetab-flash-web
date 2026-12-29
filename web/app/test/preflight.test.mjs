@@ -236,6 +236,16 @@ test('an already-bootstrapped LOADER device allows reads and writes', () => {
   assert.equal(byId(result, CHECK_FIRST_COMMAND).status, 'pass');
   // In LOADER the maskrom item is satisfied by the earlier db.
   assert.equal(byId(result, CHECK_MASKROM).status, 'pass');
+  // SIL-1444: since PR #28 the runner sends Download Boot from a LOADER start
+  // too (official upgrade_tool path), so the copy must not promise that a
+  // LOADER start skips it or needs no re-authorisation after re-enumeration.
+  const first = byId(result, CHECK_FIRST_COMMAND).detail;
+  assert.match(first, /Download Boot/);
+  assert.match(first, /再授权/);
+  assert.match(first, /60 s/);
+  const device = byId(result, CHECK_MASKROM).detail;
+  assert.match(device, /Download Boot/);
+  assert.doesNotMatch(device, /可以直接写/);
 });
 
 test('a run in progress keeps the write button disabled', () => {

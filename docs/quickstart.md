@@ -34,9 +34,11 @@ sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=2207
 
 1. 平板完全关机，用 USB-C 接到电脑。
 2. 按住 **音量 +（Vol+）** 不放，短按 **电源** 0.5–1 秒；先松电源，再松 Vol+。
-   - 本机实测这样进入 **LOADER**，可以直接写，不需要额外的进入步骤。
-   - 部分官方固件上同一组合进入 **MASKROM**；两种模式都能刷。MASKROM 下页面会自动先发
-     Download Boot，**上电后不要先点任何读取按钮**。
+   - 本机实测这样进入 **LOADER**；可以刷，但**开始写入时页面仍会先用镜像自带 loader 做一次
+     Download Boot**（官方 upgrade_tool 对 `0x0200` 的 MASKROM/LOADER 两种模式都走这条路），设备会
+     重新枚举，页面弹出重连向导后要在 60 s 内点「重新授权」。
+   - 部分官方固件上同一组合进入 **MASKROM**；两种模式都能刷，开始写入都会先发 Download Boot 换成
+     镜像自带 loader。MASKROM 下第一条命令必须是 Download Boot，**上电后不要先点任何读取按钮**。
    - 按键进不去（黑屏 / 系统损坏）：拆开后盖，按住主板上的 **MASKROM** 键再插 USB。
      官方 wiki 的 Unbrick 页面有按键位置图。
 3. **设备** 里应出现 Fydetab Duo，并标注「已就绪」或「待刷写」。

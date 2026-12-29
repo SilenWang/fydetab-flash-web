@@ -27,7 +27,9 @@ WebAssembly, USB goes through WebUSB, and images never leave your machine.
 ## Flash a device
 
 1. **Enter flash mode.** Power the tablet off, connect USB, hold **Vol+**, tap **Power**, then release Power
-   and Vol+. In MASKROM the page sends Download Boot by itself — click no read button before that.
+   and Vol+. A write always starts with Download Boot using the loader inside the image, from both MASKROM
+   and LOADER (the board re-enumerates, so keep the re-authorisation prompt happy within 60 s). In MASKROM
+   click no read button before that — the first command must be Download Boot.
 2. **Authorise the download folder.** Click *Authorise path* and choose your download folder. Until then
    *Download an image* and *Choose from the download folder* stay disabled; a reload needs another click.
 3. **Download an image (optional).** Click *Download an image*, choose FydeOS or openFyde and a release. The
