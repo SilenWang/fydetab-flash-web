@@ -26,8 +26,12 @@ macOS、Linux、Windows、ARM 小主机 —— 不必再迁就官方 `upgrade_to
 ## 刷一台设备
 
 1. **进刷写模式。** 平板关机，接好 USB，按住 **Vol+**，点一下 **电源**，先松电源再松 Vol+。
-   不论进的是 MASKROM 还是 LOADER，开始写入都会先用镜像自带 loader 发一次 Download Boot（设备会重新
-   枚举，弹出重连向导后 60 s 内再授权一次）。进的是 MASKROM 时，在此之前不要点任何读取按钮。
+   不论进的是 **LOADER** 还是 MASKROM，开始写入都会先用镜像自带 loader 做一次 Download Boot，区别在路径：
+   - **MASKROM 起步**（关机后按住主板 **MASKROM** 键再上电）：第一步就是 Download Boot，最可靠，只需重新授权一次。
+   - **LOADER 起步**（Vol+ + 电源）：页面先发 `DEVICE_RESET(subcode=3)` 让设备重启进 MASKROM，再从
+     MASKROM 做 Download Boot；**不会**向运行中的 LOADER 发 `0x0471/0x0472`（真机上那样会让平板直接重启）。
+     期间要重新授权两次（MASKROM、随后的 LOADER，各 60 s）。
+   MASKROM 下上电后不要先点任何读取按钮（第一条命令必须是 Download Boot）。
 2. **授权路径。** 点顶部「授权路径」选下载目录；未授权时「下载镜像」与「从下载目录选择」不可用，
    刷新后需要重新授权。
 3. **下载镜像（可选）。** 点「下载镜像」，选 FydeOS 或 openFyde 再挑版本：浏览器自己下载，页面不跟踪

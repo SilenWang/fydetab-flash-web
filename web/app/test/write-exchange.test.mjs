@@ -210,6 +210,10 @@ test('uf-run writes a 1 MiB state item over one host RPC per 64 KiB block', asyn
     (m) => m.method === 'bulkIn' && m.args?.[2] === 13,
   );
 
+  // A LOADER start resets to MASKROM first (subcode 3) and only sends
+  // 0x0471/0x0472 to the bare MASKROM, never to the running loader (SIL-1445).
+  assert.equal(device.resetSubcode, 3, 'the LOADER start must reset to MASKROM with subcode 3');
+  assert.ok(device.stats.controlTransfersMaskrom > 0, 'Download Boot control transfers land on the MASKROM shape');
   assert.equal(exchanges.length, device.stats.writeBlocks, 'one host round trip per WRITE_LBA block');
   assert.equal(plainWriteCbws.length, 0, 'a WRITE_LBA CBW must never travel as its own RPC');
   assert.equal(

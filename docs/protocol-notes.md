@@ -234,6 +234,47 @@ RK3588 官方 loader 的三段长度（2048 / 51200 / 88064）都对 4096 取余
    `DBError` 还带 `Index`（loader 数据块序号）、`FirstBlock`、`BlockName`，日志里能直接对上
    `upgrade_tool` 的 `index(N)`。
 
+### 9.5 官方 `upgrade_tool` v2.1 的 LOADER/MASKROM 起步路径（SIL-1445 反汇编核对）
+
+二进制：`/mnt/openfyde/rk3588-image-maker/Linux_Upgrade_Tool/upgrade_tool`（ELF x86-64，带完整 DWARF 与
+`.symtab`，可以直接按函数名核对，不需要猜）。
+
+- **模式判定**：`CRKScan::Search` / `CRKScan::Wait` 计算 `curDeviceType = 1 + (bcdUSB & 1)`：
+  bit0=0 ⇒ `RKUSB_MASKROM(1)`，bit0=1 ⇒ `RKUSB_LOADER(2)`。本机 LOADER 报 `0x0200`，所以官方把它当
+  **MASKROM**（与 9.4 的旧推断一致）。
+- **`uf` 的步骤表**：`CRKUpgrade::CreateUpgradeStep` 依次加入
+  `DOWNLOADBOOT(1) → WAITMASKROM(28) → TESTDEVICE(10) → 0x88 → CHECKCHIP(37) → GETFLASHINFO(61) →
+  PREPAREIDB(40) → DOWNLOADIDBLOCK(4) → RESETDEVICE(13) → WAITLOADER(25) → TESTDEVICE(10) →
+  DOWNLOADIMAGE(7) → RESETDEVICE(13)`。
+- **过滤条件**：`CRKUpgrade::Run` 只执行 `(step.uiSupport & emUsbType) == emUsbType` 的步骤；
+  `DOWNLOADBOOT`/`WAITMASKROM` 的 `uiSupport=1`，因此对 `RKUSB_LOADER(2)` 会被**整段跳过**。
+- **MASKROM 起步的单独路径**：`upgrade_firmware`（main.cpp:1935）对 `emUsbType==1` 先
+  `RemoveStep(DOWNLOADBOOT)`、`RemoveStep(WAITMASKROM)`，直接调 `CRKAndroidDevice::DownloadBoot()`，再
+  `CRKScan::Wait(..., RKUSB_MASKROM, ...)`。没有前置 `ResetDevice`/`TestDevice`。
+- **0x0471/0x0472 的唯一入口**：`CRKUsbComm::RKU_DeviceRequest` 开头就是
+  `cmpl $0x1, 0x12(%this)`（`this+0x12` 在构造函数里从 `desc.emUsbType` 拷入）；不是
+  `RKUSB_MASKROM` 直接返回 `ERR_DEVICE_NOT_SUPPORT(-10)`，**一个字节都不发**。
+- **报文**：`CRKAndroidDevice::DownloadBoot` 按文件顺序先发全部 0x0471 entry、再发全部 0x0472 entry；
+  每个 entry 结束 `sleep_ms(dataDelay)`，全部结束 `sleep(1s)`。vendor 控制传输为
+  `bmRequestType=0x40, bRequest=0x0C, wValue=0, wIndex=0x0471/0x0472`，每次最多 `0x1000` B，CRC-CCITT
+  高字节在前，`wLength` 超时 5000 ms。ENTRYLOADER（type=4）**不上线**，只用于 New IDB 组装。
+- **复位子码**（`RKComm.h` 的 `RESET_SUBCODE`）：0=`RST_NONE`、1=`RST_RESETMSC`、2=`RST_POWEROFF`、
+  3=`RST_RESETMASKROM`、4=`RST_DISCONNECTRESET`。`RKU_ResetDevice` 允许 `emUsbType` 为 1 或 2（MASKROM 与
+  LOADER 都能收到 `DEVICE_RESET`）。
+
+### 9.6 SIL-1445 真机事实与实现结论
+
+- 用户从 **Vol+ LOADER** 起步点「开始刷写」，平板**直接重启、没有重新枚举、也没有出现重新授权向导**。
+  旧实现（PR #28）按 9.4 的推断对 LOADER 也发 0x0471/0x0472，正是这一步触发了重启。
+- 结论：0x0471/0x0472 是 **BootROM** 的 vendor 请求，只能发给裸 MASKROM；运行中的 LOADER（usbplug）
+  不是 BootROM，收到后会复位/重启而不是重枚举。官方工具之所以在 `bcdUSB=0x0200` 上看起来“能刷”，
+  是因为它把这类设备归为 MASKROM；本工具能靠名称字符串把它认成 LOADER，就不应该再照抄这条路径。
+- 修复（SIL-1445）：LOADER 起步先发 `DEVICE_RESET(subcode=3)` 让设备重启进 MASKROM，等裸 MASKROM 回来
+  后再走与官方一致的 Download Boot，最后等 LOADER 写盘；`DownloadBoot` 本身也只接受 MASKROM。
+- 可靠性排序：**硬件 MASKROM 起步 > LOADER 起步（页面重置到 MASKROM）**；后者多一次重启与一次授权，
+  但不需要用户拆后盖。
+
+
 ## 10. M1 的状态机与命令
 
 | 状态 | 判定 | 可做 |

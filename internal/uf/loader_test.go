@@ -285,10 +285,19 @@ func (b *simBridge) mode() rockusb.MediaMode {
 		}
 		return rockusb.ModeLoader
 	}
-	if sims[0].Booted() {
-		return rockusb.ModeLoader
+	last := sims[len(sims)-1]
+	if last.Mode() == rockusb.ModeMaskrom {
+		if last.Booted() {
+			return rockusb.ModeLoader
+		}
+		return rockusb.ModeMaskrom
 	}
-	return sims[0].Mode()
+	// A LOADER that received DEVICE_RESET(subcode 3) is followed by the bare
+	// MASKROM instance; the listing shows MASKROM until that instance boots.
+	if last.ResetToMaskrom() && len(sims) == 1 {
+		return rockusb.ModeMaskrom
+	}
+	return rockusb.ModeLoader
 }
 
 func (b *simBridge) raw(handle string, mode rockusb.MediaMode) deviceapi.RawInfo {
@@ -374,12 +383,11 @@ func (emptyBridge) Open(int, string) (rockusb.Transport, error) {
 }
 func (emptyBridge) Close(int) error { return nil }
 
-// SIL-515 started with the board already in LOADER. Since SIL-1389 a LOADER
-// start also runs Download Boot first (official upgrade_tool treats
-// bcdUSB=0x0200 as MASKROM and loads the image's own loader), so the bridge
-// must open the LOADER device, send 0x0471/0x0472, wait for re-enumeration and
-// only then write.
-func TestBridgeConnectorStartsFromLoaderAndRunsDownloadBoot(t *testing.T) {
+// SIL-515 started with the board already in LOADER. SIL-1445 showed that
+// sending 0x0471/0x0472 to a running LOADER makes the tablet reboot instead of
+// re-enumerating, so a LOADER start must first DEVICE_RESET(subcode 3) into
+// MASKROM, then Download Boot from there, then wait for the LOADER and write.
+func TestBridgeConnectorResetsLoaderToMaskromBeforeDownloadBoot(t *testing.T) {
 	layout := newTestLayout(t)
 	plan := layout.plan(t)
 	cfg := testSimConfig(plan)
@@ -391,31 +399,34 @@ func TestBridgeConnectorStartsFromLoaderAndRunsDownloadBoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run from LOADER failed: %v (connector saw %v)", err, conn.lastErr)
 	}
-	if conn.OpenCount() != 2 {
-		t.Fatalf("opens = %d, want the LOADER device plus the re-enumerated one", conn.OpenCount())
+	if conn.OpenCount() != 3 {
+		t.Fatalf("opens = %d, want the LOADER, the bare MASKROM and the re-enumerated LOADER", conn.OpenCount())
 	}
 	if rep.Device.Mode != "LOADER" {
 		t.Errorf("device mode = %q, want LOADER", rep.Device.Mode)
 	}
-	bootOK := false
-	for _, ph := range rep.Phases {
-		if ph.Phase == PhaseBoot && ph.Status == "ok" {
-			bootOK = true
-		}
-	}
-	if !bootOK {
-		t.Errorf("Download Boot did not run from a LOADER start: %+v", rep.Phases)
+	if rep.Device.ResetToMaskromAttempts != 1 || rep.Device.ReenumAttempts != 1 {
+		t.Errorf("attempts = reset:%d reenum:%d, want 1 and 1",
+			rep.Device.ResetToMaskromAttempts, rep.Device.ReenumAttempts)
 	}
 	sims := sim.Simulators()
-	if len(sims) < 2 {
-		t.Fatalf("simulators = %d, want the pre-boot and re-enumerated LOADER", len(sims))
+	if len(sims) != 3 {
+		t.Fatalf("simulators = %d, want original LOADER, MASKROM and final LOADER", len(sims))
 	}
-	got := sims[0].Controls()
-	if len(got) == 0 {
-		t.Error("Download Boot sent no control transfers before writing")
+	if sims[0].Mode() != rockusb.ModeLoader || sims[1].Mode() != rockusb.ModeMaskrom || sims[2].Mode() != rockusb.ModeLoader {
+		t.Fatalf("modes = %v,%v,%v, want LOADER,MASKROM,LOADER", sims[0].Mode(), sims[1].Mode(), sims[2].Mode())
+	}
+	if len(sims[0].Controls()) != 0 {
+		t.Errorf("the original LOADER received %d 0x0471/0x0472 transfers, want none", len(sims[0].Controls()))
+	}
+	if sims[0].ResetSubcode() != ResetSubcodeMaskrom {
+		t.Errorf("original LOADER reset subcode = %d, want %d (RST_RESETMASKROM_SUBCODE)", sims[0].ResetSubcode(), ResetSubcodeMaskrom)
+	}
+	if !sims[1].Booted() {
+		t.Error("the MASKROM instance did not accept Download Boot")
 	}
 	var saw471, saw472 bool
-	for _, c := range got {
+	for _, c := range sims[1].Controls() {
 		switch c.Request {
 		case rockusb.RequestIndex471:
 			saw471 = true
@@ -424,12 +435,12 @@ func TestBridgeConnectorStartsFromLoaderAndRunsDownloadBoot(t *testing.T) {
 		}
 	}
 	if !saw471 || !saw472 {
-		t.Errorf("controls = %+v, want both 0x0471 and 0x0472", got)
+		t.Errorf("maskrom controls = %+v, want both 0x0471 and 0x0472", sims[1].Controls())
 	}
-	if len(sim.Last().Writes()) == 0 {
+	if len(sims[2].Writes()) == 0 {
 		t.Error("the re-enumerated LOADER instance received no writes")
 	}
-	if !rep.OK || !sim.Last().ResetSent() {
-		t.Errorf("run did not finish: ok=%t reset=%t", rep.OK, sim.Last().ResetSent())
+	if !rep.OK || !sims[2].ResetSent() {
+		t.Errorf("run did not finish: ok=%t reset=%t", rep.OK, sims[2].ResetSent())
 	}
 }
