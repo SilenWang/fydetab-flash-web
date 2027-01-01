@@ -609,7 +609,7 @@ func (e *DBError) Unwrap() error { return e.Err }
 func (e *DBError) Hint() string {
 	switch e.Kind {
 	case DBNotMaskrom:
-		return "Download Boot 只能在裸 MASKROM（BootROM）下执行：0x0471/0x0472 是 BootROM 的 vendor 请求，运行中的 LOADER（usbplug）收到会直接重启。若设备是 LOADER，先发 DEVICE_RESET(subcode=3) 重启到 MASKROM，或关机按住主板 MASKROM/恢复键再上电。"
+		return "设备不是可刷写模式：Download Boot 可在 MASKROM 或 LOADER（本机两者 bcdUSB 都是 0x0200，官方工具把两者都当作 maskrom 路径先做 Download Boot）下执行；2207:0006 是系统启动后的 ADB 接口，不是刷写模式，请彻底关机后重新进 LOADER/MASKROM。"
 	case DBBootromRejected:
 		return "BootROM 拒收了 loader 的第 0 个数据块（index 0）：数据已经发到设备，是 BootROM 主动拒收，不是 USB 线或浏览器的问题。按顺序排查：① loader 必须是这份镜像自带的那个（SDK v1.06.111 + 官方 v23 镜像就是真实错配）；② 必须是一个干净的上电周期——拔线重插刚进 maskrom，之前没有发过任何 CBW；③ 最后才怀疑线材。"
 	case DBTransferFailed:
@@ -679,19 +679,16 @@ type DBReport struct {
 // resumed, so the only safe recovery is to re-enter maskrom.
 func (s *Session) DownloadBoot(img *LoaderImage, opts DBOptions) (*DBReport, error) {
 	start := s.opts.now()
-	// Official upgrade_tool only sends RKU_DeviceRequest when its device type
-	// is RKUSB_MASKROM: CRKUsbComm::RKU_DeviceRequest refuses anything else
-	// with ERR_DEVICE_NOT_SUPPORT (-10), and CRKUpgrade::Run only executes the
-	// DOWNLOADBOOT step when (step.uiSupport & emUsbType) == emUsbType with
-	// uiSupport=1 (MASKROM). A running LOADER (usbplug) on this board is not a
-	// BootROM: on real hardware 0x0471/0x0472 make it reboot instead of
-	// re-enumerating, so the runner resets it to MASKROM first (DEVICE_RESET
-	// subcode 3) and only then calls DownloadBoot.
-	if s.Link.Mode != ModeMaskrom {
+	// Official upgrade_tool gates RKU_DeviceRequest on its device type being
+	// RKUSB_MASKROM, but it classifies a bcdUSB=0x0200 device as MASKROM and
+	// a real LOADER on RK3588 also reports 0x0200. Our Link.Mode distinguishes
+	// the two by USB name strings, so the same gate must admit both MASKROM
+	// and LOADER; only an unknown mode is refused.
+	if s.Link.Mode != ModeMaskrom && s.Link.Mode != ModeLoader {
 		return nil, &DBError{
 			Kind: DBNotMaskrom, Code: ErrDeviceNotSupport, CodeName: ErrDeviceNotSupport.String(),
 			Entry: -1, Packet: -1,
-			Detail: fmt.Sprintf("device mode is %s, Download Boot requires MASKROM (0x0471/0x0472 are BootROM vendor requests)", s.Link.Mode),
+			Detail: fmt.Sprintf("device mode is %s, Download Boot requires MASKROM or LOADER (0x0200)", s.Link.Mode),
 		}
 	}
 	if img == nil {

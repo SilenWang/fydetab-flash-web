@@ -84,6 +84,21 @@ test('mode follows bcdUSB bit 0 plus the RK3588 name-string fallback', () => {
   // Without a bcdUSB the mode stays unknown rather than guessing.
   assert.equal(modeFromBcdUsb(undefined), 'UNKNOWN');
   assert.equal(modeFromBcdUsb(null), 'UNKNOWN');
+  // 2207:0006 is the normal system's ADB gadget, never LOADER/MASKROM.
+  assert.equal(modeFromBcdUsb(0x0200, 'rk3xxx', '16EM84955F', 0x0006), 'ADB');
+  assert.equal(modeFromBcdUsb(0x0200, '', '', 0x0006), 'ADB');
+  assert.equal(modeFromBcdUsb(0x0201, 'USB-MSC', 'rockchip', 0x0006), 'ADB');
+});
+
+test('the ADB gadget 2207:0006 is listed but never flashable', () => {
+  const adb = describeUsbDevice(usbDevice({ productId: 0x0006, productName: 'rk3xxx', serialNumber: '16EM84955F', bcdUSB: 0x0200 }), 0);
+  assert.equal(adb.mode, 'ADB');
+  assert.equal(adb.modeLabel, 'ADB');
+  assert.equal(adb.flashable, false);
+  assert.equal(adb.needsDownloadBoot, false);
+  const lines = deviceSummaryLines(adb).join('\n');
+  assert.match(lines, /ADB/);
+  assert.match(lines, /不是刷写模式/);
 });
 
 test('the two real descriptors from the hardware report decide mode by name strings', () => {

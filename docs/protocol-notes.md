@@ -234,46 +234,74 @@ RK3588 官方 loader 的三段长度（2048 / 51200 / 88064）都对 4096 取余
    `DBError` 还带 `Index`（loader 数据块序号）、`FirstBlock`、`BlockName`，日志里能直接对上
    `upgrade_tool` 的 `index(N)`。
 
-### 9.5 官方 `upgrade_tool` v2.1 的 LOADER/MASKROM 起步路径（SIL-1445 反汇编核对）
+### 9.5 官方 `upgrade_tool` 如何认出可刷设备（SIL-1469 反汇编核对）
 
-二进制：`/mnt/openfyde/rk3588-image-maker/Linux_Upgrade_Tool/upgrade_tool`（ELF x86-64，带完整 DWARF 与
-`.symtab`，可以直接按函数名核对，不需要猜）。
+二进制：`/mnt/openfyde/rk3588-image-maker/Linux_Upgrade_Tool/upgrade_tool`（v2.1，带完整 `.symtab` 与 DWARF）。
 
-- **模式判定**：`CRKScan::Search` / `CRKScan::Wait` 计算 `curDeviceType = 1 + (bcdUSB & 1)`：
-  bit0=0 ⇒ `RKUSB_MASKROM(1)`，bit0=1 ⇒ `RKUSB_LOADER(2)`。本机 LOADER 报 `0x0200`，所以官方把它当
-  **MASKROM**（与 9.4 的旧推断一致）。
-- **`uf` 的步骤表**：`CRKUpgrade::CreateUpgradeStep` 依次加入
-  `DOWNLOADBOOT(1) → WAITMASKROM(28) → TESTDEVICE(10) → 0x88 → CHECKCHIP(37) → GETFLASHINFO(61) →
-  PREPAREIDB(40) → DOWNLOADIDBLOCK(4) → RESETDEVICE(13) → WAITLOADER(25) → TESTDEVICE(10) →
-  DOWNLOADIMAGE(7) → RESETDEVICE(13)`。
-- **过滤条件**：`CRKUpgrade::Run` 只执行 `(step.uiSupport & emUsbType) == emUsbType` 的步骤；
-  `DOWNLOADBOOT`/`WAITMASKROM` 的 `uiSupport=1`，因此对 `RKUSB_LOADER(2)` 会被**整段跳过**。
-- **MASKROM 起步的单独路径**：`upgrade_firmware`（main.cpp:1935）对 `emUsbType==1` 先
-  `RemoveStep(DOWNLOADBOOT)`、`RemoveStep(WAITMASKROM)`，直接调 `CRKAndroidDevice::DownloadBoot()`，再
-  `CRKScan::Wait(..., RKUSB_MASKROM, ...)`。没有前置 `ResetDevice`/`TestDevice`。
-- **0x0471/0x0472 的唯一入口**：`CRKUsbComm::RKU_DeviceRequest` 开头就是
-  `cmpl $0x1, 0x12(%this)`（`this+0x12` 在构造函数里从 `desc.emUsbType` 拷入）；不是
-  `RKUSB_MASKROM` 直接返回 `ERR_DEVICE_NOT_SUPPORT(-10)`，**一个字节都不发**。
-- **报文**：`CRKAndroidDevice::DownloadBoot` 按文件顺序先发全部 0x0471 entry、再发全部 0x0472 entry；
-  每个 entry 结束 `sleep_ms(dataDelay)`，全部结束 `sleep(1s)`。vendor 控制传输为
-  `bmRequestType=0x40, bRequest=0x0C, wValue=0, wIndex=0x0471/0x0472`，每次最多 `0x1000` B，CRC-CCITT
-  高字节在前，`wLength` 超时 5000 ms。ENTRYLOADER（type=4）**不上线**，只用于 New IDB 组装。
-- **复位子码**（`RKComm.h` 的 `RESET_SUBCODE`）：0=`RST_NONE`、1=`RST_RESETMSC`、2=`RST_POWEROFF`、
-  3=`RST_RESETMASKROM`、4=`RST_DISCONNECTRESET`。`RKU_ResetDevice` 允许 `emUsbType` 为 1 或 2（MASKROM 与
-  LOADER 都能收到 `DEVICE_RESET`）。
+- **`CRKScan::SetVidPid` / `AddRockusbVidPid` 建了两张表**（`this+0xa0` 与 `this+0xb8`，每项 8 字节：
+  `uint16 vid + uint16 pid + uint32 type`）。`0xa0` 表含 Rockchip 历代 VID/PID：
+  `071b:3201/3228/3226`、`2207:261a/281a/273a/290a/282b/262c/292a/300a/300b/310b/320a`；
+  `0xb8` 表含 `071b:3203/3205`、`0bb4:2910`、`2207:0000/1000/1600`，再加上 `config.ini` 的 `msc_id`
+  （默认空）。**两张表都没有 `2207:0006`。**
+- **`CRKScan::IsRockusbDevice`**（`0x43a7b0`）先查 `0xa0` 表；查不到时走兜底：必须 `VID == 0x2207` 且
+  **PID 高字节非 0**（`ANDL $0xff, CH; JE reject`，即 `PID >> 8 != 0`）。`0x0006` 的 PID 高字节是 0，
+  兜底也拒绝。`config.ini` 的 `rockusb_id=` 为空，`AddRockusbVidPid(0,0,0,0)` 会直接返回，不会补录
+  `0006`。因此**官方 `upgrade_tool ld` 根本不会列出 `2207:0006`**，更不会向它发任何 rockusb 命令。
+- **`2207:0006` 是本机镜像里 ADB gadget 的固定 PID**：镜像内 `fydeos-adbd/files/script/pre_start_adbd.sh`
+  写死 `PID=0x0006`，创建 `usb_gadget/rockchip` 时设置 `idVendor=0x2207`、`idProduct=0x0006`、
+  `bcdUSB=0x0200`、manufacturer `rockchip`、product `rk3xxx`、serial=CPU serial。平板正常启动到系统后，
+  adbd 一启动就枚举成 `2207:0006`——它既不是 BootROM MASKROM，也不是 usbplug LOADER。
+  （旧版 `rkflashtool` 时代 `2207:0006` 曾被旧 SoC 当 loader PID，那是历史特例，不适用于 RK3588。）
 
-### 9.6 SIL-1445 真机事实与实现结论
+### 9.6 官方 `uf` 从本机 LOADER 起步的真实路径（SIL-1469）
 
-- 用户从 **Vol+ LOADER** 起步点「开始刷写」，平板**直接重启、没有重新枚举、也没有出现重新授权向导**。
-  旧实现（PR #28）按 9.4 的推断对 LOADER 也发 0x0471/0x0472，正是这一步触发了重启。
-- 结论：0x0471/0x0472 是 **BootROM** 的 vendor 请求，只能发给裸 MASKROM；运行中的 LOADER（usbplug）
-  不是 BootROM，收到后会复位/重启而不是重枚举。官方工具之所以在 `bcdUSB=0x0200` 上看起来“能刷”，
-  是因为它把这类设备归为 MASKROM；本工具能靠名称字符串把它认成 LOADER，就不应该再照抄这条路径。
-- 修复（SIL-1445）：LOADER 起步先发 `DEVICE_RESET(subcode=3)` 让设备重启进 MASKROM，等裸 MASKROM 回来
-  后再走与官方一致的 Download Boot，最后等 LOADER 写盘；`DownloadBoot` 本身也只接受 MASKROM。
-- 可靠性排序：**硬件 MASKROM 起步 > LOADER 起步（页面重置到 MASKROM）**；后者多一次重启与一次授权，
-  但不需要用户拆后盖。
+- `CRKScan::Wait`（`0x43b040`）按 `emUsbType = 1 + (bcdUSB & 1)` 分类，判据依次是：
+  1. 设备 `location`（`STRUCT_RKDEVICE_DESC+0x6`，由 bus/port 计算）与调用方传入的 location 相同；
+  2. 若传入的 `vid/pid` 非 0 才按 VID/PID 过滤（`uf` 两处调用传 `0,0`，不过滤 VID/PID）；
+  3. `IsRockusbDevice` 认出是 Rockchip 可刷设备（上节规则，`2207:0006` 被拒）；
+  4. 计算出的 `emUsbType == 请求值`。`uf` 等的是 **`RKUSB_MASKROM(1)`**，即 `bcdUSB bit0 == 0`。
+- `upgrade_firmware`（`0x415ab0`）在 `CMPL 0xa(desc), $0x1`（`emUsbType == RKUSB_MASKROM`）时走单独分支：
+  `RemoveStep(DOWNLOADBOOT)`、`RemoveStep(WAITMASKROM)`，直接虚调用 `CRKAndroidDevice::DownloadBoot()`
+  （对象虚表首槽 `CALL 0(AX)`，符号 `_ZN16CRKAndroidDevice12DownloadBootEv`），然后 `CRKScan::Wait(..., RKUSB_MASKROM, 0, 0)`，随后才进入
+  `TESTDEVICE → CHECKCHIP → GETFLASHINFO → PREPAREIDB → DOWNLOADIDBLOCK → RESETDEVICE → WAITLOADER →
+  TESTDEVICE → DOWNLOADIMAGE → RESETDEVICE` 的步骤表。**全程没有 `DEVICE_RESET(subcode=3)`，也没有
+  任何“先重启到 MASKROM”的前置步骤。**
+- 本机 `Vol+` 进入的 LOADER 报 `2207:350b`、`bcdUSB=0x0200`，官方按上述规则把它算作 `RKUSB_MASKROM(1)`，
+  所以官方会先对它发 0x0471/0x0472，DB 完成后 `Wait` 等到的设备只要 `bcdUSB bit0=0` 且能通过
+  `IsRockusbDevice` 即可——正是重新枚举出来的 `2207:350b`（`USB-MSC`/`rockchip`，`bcdUSB=0x0200`）。
+- **DB 报文与我们的实现一致**：`CRKAndroidDevice::DownloadBoot` 先遍历 count471 的 0x0471 entry、再遍历
+  count472 的 0x0472 entry，每段后按 `dataDelay` sleep，最后 `sleep(1)`；`CRKUsbComm::RKU_DeviceRequest`
+  开头 gate `emUsbType == 1`，只接受 `0x0471/0x0472`，`bmRequestType=0x40`、`bRequest=0x0C`、
+  `wValue=0`、`wIndex=request`、单次最多 `0x1000` B、超时 5000 ms，CRC-CCITT 高字节在前，并带
+  `len % 4096 ∈ {0xffe,0xfff}` 两个边界补包规则。`internal/rockusb/downloadboot.go` 的
+  `PlanVendorRequest`/`Session.DownloadBoot` 与之一致。
 
+### 9.7 `DEVICE_RESET(subcode=3)` 为什么是错路（PR #32 回退依据）
+
+- `RKComm.h` 的 `RESET_SUBCODE` 里 3 叫 `RST_RESETMASKROM`，且 `RKU_ResetDevice` 允许 MASKROM/LOADER
+  两种 `emUsbType` 收到它——这只能证明**命令能发出去**，不能证明运行中的 usbplug 会按子码跳进 BootROM。
+- 2027-01-01 15:42:34 真机日志（SIL-1469）：LOADER 起步发 `DEVICE_RESET(subcode=3)` 后 CBW/CSW 都成功，
+  设备断开；6 秒后回来的是 `DevNo=1 Vid=0x2207,Pid=0x0006,Mode=Loader`，随后平板正常启动。
+  结合 §9.5：这个 `0006` 是系统启动后 adbd 的 ADB 接口，页面此前把它按名称字符串标成 `Loader` 并在等
+  `Maskrom`，所以永远等不到。`DEVICE_RESET(3)` 在这块板的 usbplug 上只是一次普通复位/重启，不是
+  reset-to-BootROM。
+- 官方 `uf` 流程里没有这条命令。SIL-1469 已把 PR #32 的 `resetToMaskrom`/`maskrom-wait`/两次再授权文案
+  整段回退，恢复为官方路径：**不论 MASKROM 还是 LOADER 起步，都用镜像自带 loader 先做 Download Boot，
+  设备重新枚举后（`2207:350b`，`bcdUSB=0x0200`）重新授权一次，再写入。**
+- 回退后额外收紧了模式判定：`2207:0006` 归为 **ADB**，不再是 LOADER，也不会被 `db`/`uf` 选中；页面直接
+  提示这是系统已启动的 ADB、请关机重进 LOADER/MASKROM。
+
+### 9.8 为什么之前的程序反复不能用
+
+| 版本 | 行为 | 结果与原因 |
+|---|---|---|
+| 早期（SIL-1389 前） | 认出 LOADER 后**跳过 DB**，用设备上残留的 loader 直接写 | 写 ~20–25% 掉线并回落 MASKROM。官方对本机 `bcdUSB=0x0200` 的 LOADER **总是先 DB** 换成镜像自带 loader；跳过 DB 等于用不匹配/较旧的 usbplug 写整盘。 |
+| PR #28/#31 | LOADER 起步也先 DB，再等 LOADER 重新枚举并重新授权（=官方路径） | 方向正确；但设备列表把系统启动后的 `2207:0006` 也标成 `Loader`，且真机测试没回传 NDJSON，无法确认用户当时是否在 60 s 窗口内完成了重新授权。 |
+| PR #32 | 自创 `DEVICE_RESET(subcode=3)` 想“先重启到 MASKROM” | 官方没有这一步；真机只是普通重启并正常启动，之后出现 `2207:0006`（ADB），页面永远等不到它以为的 MASKROM。已回退。 |
+
+结论：**按官方 `uf` 原样复现——`bcdUSB bit0` 分类、先把镜像 loader 通过 DB 换上去、再等重新枚举并授权、
+然后写盘——不要加名称字符串分支、不要跳 DB、不要自创 reset 子码。** 若同一 LOADER 下官方 `uf` 能完成而
+本工具失败，需用官方终端输出与页面 NDJSON 逐阶段对照（尤其是 DB 后重新授权是否完成）。
 
 ## 10. M1 的状态机与命令
 

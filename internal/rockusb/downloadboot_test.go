@@ -356,28 +356,54 @@ func TestDownloadBootSendsSegmentsInOrder(t *testing.T) {
 	}
 }
 
-func TestDownloadBootRejectsLoaderMode(t *testing.T) {
-	// 0x0471/0x0472 are BootROM vendor requests. Official
-	// CRKUsbComm::RKU_DeviceRequest refuses anything but RKUSB_MASKROM
-	// (ERR_DEVICE_NOT_SUPPORT), and on Fydetab Duo a running LOADER rebooted
-	// when it received them instead of re-enumerating (SIL-1445). The runner
-	// resets a LOADER to MASKROM first, so DownloadBoot must never send a byte
-	// to a LOADER.
+func TestDownloadBootAcceptsLoaderMode(t *testing.T) {
+	// Official upgrade_tool treats a bcdUSB=0x0200 LOADER as MASKROM and runs
+	// Download Boot for both modes; the loader accepts the 0x0471/0x0472
+	// vendor transfers. The mode gate must therefore admit LOADER too.
 	raw := rk3588Loader(t)
 	img, _ := ParseLoaderImage(raw)
 	dev := newScriptedDevice(nil)
 	s := NewSession(dev, loaderLink(), Options{})
 
-	_, err := s.DownloadBoot(img, DBOptions{})
-	if err == nil {
-		t.Fatal("Download Boot from LOADER must be refused")
+	report, err := s.DownloadBoot(img, DBOptions{})
+	if err != nil {
+		t.Fatalf("Download Boot from LOADER must be accepted, got %v", err)
 	}
-	classified := AsDBError(err)
-	if classified == nil || classified.Kind != DBNotMaskrom {
-		t.Fatalf("error = %v, want DBNotMaskrom", err)
+	if report.Segments471 == 0 || report.Segments472 == 0 {
+		t.Fatalf("report = %+v, want both 0x0471 and 0x0472 segments", report)
+	}
+	var saw471, saw472 bool
+	for _, c := range dev.controls {
+		switch c.index {
+		case RequestIndex471:
+			saw471 = true
+		case RequestIndex472:
+			saw472 = true
+		}
+	}
+	if !saw471 || !saw472 {
+		t.Fatalf("control requests = %+v, want 0x0471 and 0x0472", dev.controls)
+	}
+}
+
+func TestDownloadBootRejectsADBMode(t *testing.T) {
+	// 2207:0006 is the normal system's ADB gadget, not a flashing mode. The
+	// gate must refuse it before sending any vendor request.
+	raw := rk3588Loader(t)
+	img, _ := ParseLoaderImage(raw)
+	link := loaderLink()
+	link.Mode = ModeADB
+	link.ProductID = RockchipADBProductID
+	dev := newScriptedDevice(nil)
+	s := NewSession(dev, link, Options{})
+
+	_, err := s.DownloadBoot(img, DBOptions{})
+	dbErr := dbErrOf(err)
+	if dbErr == nil || dbErr.Kind != DBNotMaskrom {
+		t.Fatalf("ADB mode must be refused with DBNotMaskrom, got %v", err)
 	}
 	if len(dev.controls) != 0 {
-		t.Fatalf("control requests = %+v, want none", dev.controls)
+		t.Fatalf("ADB mode sent %d control transfers, want none", len(dev.controls))
 	}
 }
 

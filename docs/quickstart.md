@@ -34,16 +34,18 @@ sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=2207
 
 1. 平板完全关机，用 USB-C 接到电脑。
 2. 按住 **音量 +（Vol+）** 不放，短按 **电源** 0.5–1 秒；先松电源，再松 Vol+。
-   - 本机实测这样进入 **LOADER**；开始写入时页面会先发 `DEVICE_RESET(subcode=3)` 让设备重启进
-     **MASKROM**，再从 MASKROM 做 Download Boot（**不会**向运行中的 LOADER 发 `0x0471/0x0472`，真机上
-     那样会让平板直接重启、不重枚举）。期间要重新授权两次（MASKROM、随后的 LOADER，各 60 s）。
-   - 部分官方固件上同一组合进入 **MASKROM**；MASKROM 起步最可靠，第一步就是 Download Boot，只需重新授权
-     一次。MASKROM 下第一条命令必须是 Download Boot，**上电后不要先点任何读取按钮**。
+   - 本机实测这样进入 **LOADER**；可以刷，但**开始写入时页面仍会先用镜像自带 loader 做一次
+     Download Boot**（官方 upgrade_tool 对 `0x0200` 的 MASKROM/LOADER 两种模式都走这条路），设备会
+     重新枚举，页面弹出重连向导后要在 60 s 内点「重新授权」。
+   - 部分官方固件上同一组合进入 **MASKROM**；两种模式都能刷，开始写入都会先发 Download Boot 换成
+     镜像自带 loader。MASKROM 下第一条命令必须是 Download Boot，**上电后不要先点任何读取按钮**。
    - 按键进不去（黑屏 / 系统损坏）：拆开后盖，按住主板上的 **MASKROM** 键再插 USB。
      官方 wiki 的 Unbrick 页面有按键位置图。
 3. **设备** 里应出现 Fydetab Duo，并标注「已就绪」或「待刷写」。
    第一次要「连接设备」；授权按“来源 + 设备实例”发放，设备重新枚举后需要再授权。
    如果机器配置了 WebUSB 策略，会按 VID/PID 自动授权、不弹窗。
+   如果列表里只出现 **`2207:0006`（Mode=ADB）**，那说明平板已经正常启动到系统（那是系统的 ADB
+   调试接口，不是刷写模式）：请彻底关机后重新进 LOADER/MASKROM；本工具不会对这个设备发刷写命令。
 
 ## 3. 刷写
 

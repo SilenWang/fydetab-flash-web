@@ -83,7 +83,7 @@ export default {
   'phase.sample': 'Speed sample',
   'phase.rkaf-crc': 'RKAF CRC',
   'phase.md5': 'Image MD5',
-  'phase.ul': 'Reset / Download Boot',
+  'phase.ul': 'Download Boot',
   'phase.db': 'Download Boot',
   'phase.gpt': 'GPT / IDB',
   'phase.wl': 'Write',
@@ -96,6 +96,7 @@ export default {
   'mode.loader': 'Ready',
   'mode.maskrom': 'Ready to flash',
   'mode.unknown': 'Unknown',
+  'mode.adb': 'System ADB (not flashable)',
 
   // -------------------------------------------------------------- image
   'source.local': 'local file',
@@ -171,7 +172,6 @@ export default {
   // ---------------------------------------------------------- reconnect
   'reconnect.title': 'Device disconnected',
   'reconnect.cause.db': 'The device is switching modes; the browser will lose the connection for a moment.',
-  'reconnect.cause.maskrom': 'The device is rebooting into MASKROM (a bare MASKROM exposes no name strings); re-authorise the new 0x2207 device in the prompt, then Download Boot runs from MASKROM.',
   'reconnect.cause.unplug': 'The device is gone: unplugging, restarting or cutting power all look like this.',
   'reconnect.cause.error': 'The write stopped and the device state is unknown.',
   'reconnect.cause.unknown': 'The device stopped responding.',
@@ -296,9 +296,10 @@ export default {
   'preflight.image.passQuickDefault': 'structure and PARM CRC passed',
   'preflight.device.label': 'Device connected',
   'preflight.device.pending': 'Press “Choose a device” and pick the Rockchip device in the dialog.',
-  'preflight.device.loader': 'The device is in LOADER (Pid=0x{pid}): read-only info works now; a write first sends DEVICE_RESET(subcode 3) to reboot into MASKROM, then runs Download Boot there.',
+  'preflight.device.loader': 'The device is in LOADER (Pid=0x{pid}): read-only info works now; a write still sends Download Boot with the loader built into the image first.',
   'preflight.device.maskrom': 'maskrom · DevNo={devNo} · Pid=0x{pid}.',
   'preflight.device.unknown': 'Unknown device mode: power-cycle it and refresh.',
+  'preflight.device.adb': 'Detected 0x2207:0x0006 (Mode=ADB): this is the normal system\'s ADB debugging interface, not a flash mode. Power the tablet off completely, then hold Vol+ and tap Power for LOADER, or hold the board MASKROM/recovery key while powering on.',
   'preflight.loader.label': 'Loader matches the image',
   'preflight.loader.pendingNoImage': 'Choose an image first.',
   'preflight.loader.pendingLoading': 'Taking the loader out of the image.',
@@ -318,7 +319,7 @@ export default {
   'preflight.plan.pass_one': '{items} item · {total} · uncovered {uncovered} ({parts}) → {mode}.',
   'preflight.plan.noParts': 'none',
   'preflight.first.label': 'Flash mode reachable',
-  'preflight.first.loader': 'The device is in LOADER: the write resets it to MASKROM first, then runs Download Boot (no 0x0471/0x0472 is sent to the running loader); re-authorise twice (MASKROM, then LOADER), 60 s each.',
+  'preflight.first.loader': 'The device is in LOADER, but the write still sends Download Boot first to load the loader built into the image (the board re-enumerates, so re-authorise within 60 s).',
   'preflight.first.maskrom': 'The first step of the write is Download Boot.',
   'preflight.first.noLoader': 'The image has no usable loader, so flash mode cannot be reached.',
   'preflight.first.pending': 'Confirmed automatically once a device is connected.',
@@ -329,6 +330,7 @@ export default {
   'preflight.readonly.maskrom':
     'The device is in maskrom: the first command must be db. A CBW now (reading device info) both STALLs and dirties this power-on cycle.',
   'preflight.readonly.unknown': 'Unknown device mode: run ld first.',
+  'preflight.readonly.adb': 'The device is the normal system\'s ADB interface (0x2207:0x0006), not a flash mode; rockusb commands must not be sent to it.',
 
   // -------------------------------------------------------------- verify
   'verify.check.image': 'Image verified',
@@ -430,6 +432,7 @@ export default {
   'devices.unknown': 'unknown',
   'devices.needsBoot': ' · needs Download Boot first',
   'devices.unflashable': 'Unknown mode: cannot write',
+  'devices.adbHint': '(ADB interface of the booted system, not a flash mode: power off and re-enter LOADER/MASKROM)',
 
   // ---------------------------------------------------------- zip-source
   'zip-source.notFile': 'zip: {name} is a directory, not a file',

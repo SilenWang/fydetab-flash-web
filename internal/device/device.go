@@ -61,6 +61,8 @@ func ModeLabel(m rockusb.MediaMode) string {
 		return "Maskrom"
 	case rockusb.ModeLoader:
 		return "Loader"
+	case rockusb.ModeADB:
+		return "ADB"
 	default:
 		return "Unknown"
 	}
@@ -69,7 +71,7 @@ func ModeLabel(m rockusb.MediaMode) string {
 // Info converts raw WebUSB data into the listed form.
 func (raw RawInfo) Info(devNo int) Info {
 	bcdUSB := rockusb.PackBCDUSB(raw.USBVersionMajor, raw.USBVersionMinor, raw.USBVersionSubminor)
-	mode := rockusb.ModeFromDescriptor(raw.VendorID, bcdUSB, raw.ProductName, raw.SerialNumber)
+	mode := rockusb.ModeFromDescriptor(raw.VendorID, raw.ProductID, bcdUSB, raw.ProductName, raw.SerialNumber)
 	return Info{
 		DevNo:           devNo,
 		VendorID:        raw.VendorID,

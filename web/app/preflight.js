@@ -12,11 +12,10 @@
 //   - a loader that is not the image's own is rejected by the BootROM at
 //     index 0, which looks like a cable fault — so the loader must match the
 //     image's chip before anything is sent;
-//   - a LOADER start is first reset to MASKROM with DEVICE_RESET(subcode 3)
-//     and Download Boot (0x0471/0x0472) runs only on the bare MASKROM: the
-//     running usbplug rebooted instead of re-enumerating when it received
-//     those BootROM vendor requests (SIL-1445). The LOADER item says that a
-//     reset-to-MASKROM + Download Boot + two re-authorisations follow;
+//   - official upgrade_tool classifies a bcdUSB=0x0200 board as MASKROM and
+//     runs Download Boot from a LOADER start too; the runner always loads the
+//     image's own loader first (SIL-1389), so the LOADER item must say that a
+//     Download Boot + re-authorisation still happen rather than "no db needed";
 //   - the uncovered partition tails are never erased implicitly: the operator
 //     picks none/fill/erase-lba and confirms it.
 //
@@ -28,6 +27,7 @@ import { t as translate } from './i18n.js';
 
 export const ROCKCHIP_VENDOR_ID = 0x2207;
 export const MASKROM_PRODUCT_ID = 0x350b;
+export const ADB_PRODUCT_ID = 0x0006;
 
 export const CHECK_MASKROM = 'maskrom';
 export const CHECK_LOADER = 'loader';
@@ -54,7 +54,7 @@ export function currentDevice(devices, current) {
  * every pre-flight check fail on hardware (SIL-515): the write button stayed
  * grey because isLoader() never saw 'LOADER'.
  */
-const MODE_NAMES = { 0: 'MASKROM', 1: 'MASKROM', 2: 'LOADER', 3: 'LOADER' };
+const MODE_NAMES = { 1: 'MASKROM', 2: 'LOADER', 3: 'ADB' };
 
 export function deviceMode(device) {
   if (!device) return 'UNKNOWN';
@@ -62,15 +62,17 @@ export function deviceMode(device) {
   if (typeof mode === 'number') {
     if (MODE_NAMES[mode]) return MODE_NAMES[mode];
     const label = String(device.modeLabel ?? '').toUpperCase();
+    if (label.includes('ADB')) return 'ADB';
     if (label.includes('LOADER')) return 'LOADER';
     if (label.includes('MASKROM')) return 'MASKROM';
     return 'UNKNOWN';
   }
   if (typeof mode === 'string' && mode) {
     const upper = mode.toUpperCase();
-    if (upper === 'LOADER' || upper === 'MASKROM' || upper === 'UNKNOWN') return upper;
+    if (upper === 'LOADER' || upper === 'MASKROM' || upper === 'ADB' || upper === 'UNKNOWN') return upper;
   }
   const label = String(device.modeLabel ?? '').toUpperCase();
+  if (label.includes('ADB')) return 'ADB';
   if (label.includes('LOADER')) return 'LOADER';
   if (label.includes('MASKROM')) return 'MASKROM';
   return 'UNKNOWN';
@@ -108,6 +110,16 @@ export function isLoader(device) {
   return deviceMode(device) === 'LOADER';
 }
 
+/** isADB reports whether a listed device is the normal system's ADB gadget. */
+export function isADB(device) {
+  if (!device) return false;
+  return flashProductIdIsADB(device) || deviceMode(device) === 'ADB';
+}
+
+function flashProductIdIsADB(device) {
+  return (device.productId ?? device.pid) === ADB_PRODUCT_ID;
+}
+
 /**
  * readOnlyGate decides whether buttons that send a CBW (info, chip/flash
  * reads) may be pressed.
@@ -122,6 +134,9 @@ export function readOnlyGate({ device, dbDone, t = translate }) {
   }
   if (isLoader(device)) {
     return { enabled: true, reason: t('preflight.readonly.loader') };
+  }
+  if (isADB(device)) {
+    return { enabled: false, reason: t('preflight.readonly.adb') };
   }
   if (isMaskrom(device)) {
     if (dbDone) {
@@ -209,6 +224,13 @@ export function evaluatePreflight(input = {}) {
       label: t('preflight.device.label'),
       status: 'pass',
       detail: t('preflight.device.loader', { pid: (device.productId ?? 0).toString(16) }),
+    });
+  } else if (isADB(device)) {
+    items.push({
+      id: CHECK_MASKROM,
+      label: t('preflight.device.label'),
+      status: 'fail',
+      detail: t('preflight.device.adb', { pid: (device.productId ?? ADB_PRODUCT_ID).toString(16) }),
     });
   } else if (isMaskrom(device)) {
     items.push({
@@ -312,9 +334,8 @@ export function evaluatePreflight(input = {}) {
   }
 
   // 4. Hard rule: db is the first command after power-on. Starting from
-  // LOADER resets the board to MASKROM (DEVICE_RESET subcode 3) and runs
-  // Download Boot only there (SIL-1445), so the item passes while saying a
-  // reset + two re-authorisations follow.
+  // LOADER still sends Download Boot with the image's own loader (SIL-1389),
+  // so the item passes while saying a re-enumeration/re-authorisation follows.
   const loaderReady = loader && (loader.chipCheck === 'ok' || loader.chipCheck === 'unknown');
   if (isLoader(device)) {
     items.push({

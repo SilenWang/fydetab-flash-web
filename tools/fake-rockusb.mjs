@@ -50,12 +50,9 @@ function cswBytes(tag, status = 0) {
 }
 
 /**
- * createFakeRockusbDevice builds one LOADER-mode board. It starts in LOADER
- * (bcdUSB bit0 = 1). A DEVICE_RESET with subcode 3 (RST_RESETMASKROM_SUBCODE,
- * sent by uf.Run for a LOADER start) flips the same object into the bare
- * MASKROM shape (bcdUSB bit0 = 0, no name strings); control transfers on that
- * shape model Download Boot, and closing it flips it back to LOADER. This is
- * what lets the real worker/wasm write path exercise the SIL-1445 flow.
+ * createFakeRockusbDevice builds one LOADER-mode board. It starts already in
+ * LOADER (bcdUSB bit0 = 1), which is the normal reflash starting point and makes
+ * uf.Run skip Download Boot.
  */
 export function createFakeRockusbDevice({
   flashSectors = 0x18000, // 48 MiB by default; enough for a 32 MiB state write
@@ -119,10 +116,8 @@ export function createFakeRockusbDevice({
       bulkInData: 0,
       bulkInCsw: 0,
       reset: 0,
-      controlTransfersMaskrom: 0,
     },
     writes: [],
-    resetSubcode: null,
 
     async open() {
       device.opened = true;
@@ -140,10 +135,6 @@ export function createFakeRockusbDevice({
     async close() {
       device.opened = false;
       pending = null;
-      if (boardMode === 'maskrom' && maskromControls > 0) {
-        setShape('loader');
-        maskromControls = 0;
-      }
     },
     async reset() {
       device.stats.reset += 1;
@@ -152,14 +143,7 @@ export function createFakeRockusbDevice({
 
     async controlTransferOut(setup, data) {
       device.stats.controlTransferOut += 1;
-      const bytes = bytesOf(data).byteLength;
-      if (boardMode === 'maskrom') {
-        // Download Boot's 0x0471/0x0472 vendor transfers land here.
-        maskromControls += 1;
-        device.stats.controlTransfersMaskrom += 1;
-        return { status: 'ok', bytesWritten: bytes };
-      }
-      return { status: 'ok', bytesWritten: bytes };
+      return { status: 'ok', bytesWritten: bytesOf(data).byteLength };
     },
 
     async transferOut(endpoint, data) {
@@ -167,22 +151,16 @@ export function createFakeRockusbDevice({
       if (endpoint !== 2) throw new Error(`fake: bulk OUT on endpoint ${endpoint}, want 2`);
       const bytes = bytesOf(data);
       if (resetAfterCsw) throw new Error('fake: device reset and gone');
-      if (boardMode === 'maskrom') {
-        // A bare BootROM does not accept bulk CBWs (SIL-515).
-        throw new Error('fake: maskrom stalls bulk CBWs');
-      }
       if (bytes.byteLength === CBW_LENGTH) {
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         if (view.getUint32(0, true) !== CBW_SIGNATURE) throw new Error('fake: bad CBW signature');
         const tag = view.getUint32(4, true);
         const dataLength = view.getUint32(8, true);
         const op = bytes[15];
-        const subcode = bytes[16];
         const lba = view.getUint32(17, false);
         const sectors = view.getUint16(22, false);
         device.stats.cbw += 1;
-        if (op === OP_DEVICE_RESET) device.resetSubcode = subcode;
-        pending = { tag, op, subcode, lba, sectors, dataLength, needCsw: false };
+        pending = { tag, op, lba, sectors, dataLength, needCsw: false };
         switch (op) {
           case OP_WRITE_LBA:
             if (dataLength !== sectors * SECTOR) {
@@ -250,17 +228,9 @@ export function createFakeRockusbDevice({
       }
       const csw = cswBytes(pending.tag, 0);
       const wasReset = pending.op === OP_DEVICE_RESET;
-      const toMaskrom = wasReset && pending.subcode === 3;
       pending = null;
       device.stats.bulkInCsw += 1;
-      if (toMaskrom) {
-        // The loader reboots into the bare BootROM; the next getDevices()
-        // lists a MASKROM-shaped device (same object, shared flash).
-        setShape('maskrom');
-        maskromControls = 0;
-      } else if (wasReset) {
-        resetAfterCsw = true;
-      }
+      if (wasReset) resetAfterCsw = true;
       return { status: 'ok', data: new DataView(csw.buffer) };
     },
 
@@ -280,21 +250,6 @@ export function createFakeRockusbDevice({
 
   let pending = null;
   let resetAfterCsw = false;
-  let boardMode = 'loader';
-  let maskromControls = 0;
-
-  function setShape(shape) {
-    boardMode = shape;
-    if (shape === 'maskrom') {
-      device.usbVersionSubminor = 0;
-      device.productName = '';
-      device.serialNumber = '';
-    } else {
-      device.usbVersionSubminor = 1;
-      device.productName = `RK3588 fake (${chip})`;
-      device.serialNumber = serialNumber;
-    }
-  }
 
   function readData(op, lba, length) {
     switch (op) {

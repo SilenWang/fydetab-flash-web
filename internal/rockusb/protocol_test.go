@@ -207,32 +207,48 @@ func TestParseStorageEmpty(t *testing.T) {
 
 func TestModeFromDescriptor(t *testing.T) {
 	// bit 0 set is LOADER regardless of the name strings.
-	if got := ModeFromDescriptor(0x2207, PackBCDUSB(2, 0, 1), "", ""); got != ModeLoader {
+	if got := ModeFromDescriptor(0x2207, 0x350b, PackBCDUSB(2, 0, 1), "", ""); got != ModeLoader {
 		t.Errorf("bcdUSB 0x0201 => %v, want LOADER", got)
 	}
-	if got := ModeFromDescriptor(0x2207, PackBCDUSB(2, 0, 1), "USB-MSC", "rockchip"); got != ModeLoader {
+	if got := ModeFromDescriptor(0x2207, 0x350b, PackBCDUSB(2, 0, 1), "USB-MSC", "rockchip"); got != ModeLoader {
 		t.Errorf("bcdUSB 0x0201 with names => %v, want LOADER", got)
 	}
 	// bit 0 clear with no strings is the bare BootROM (real MASKROM sample).
-	if got := ModeFromDescriptor(0x2207, PackBCDUSB(2, 0, 0), "", ""); got != ModeMaskrom {
+	if got := ModeFromDescriptor(0x2207, 0x350b, PackBCDUSB(2, 0, 0), "", ""); got != ModeMaskrom {
 		t.Errorf("bcdUSB 0x0200 without names => %v, want MASKROM", got)
 	}
 	// bit 0 clear WITH a string is the RK3588 LOADER (real post-db sample:
 	// bcdUSB 0x0200, product "USB-MSC", serial "rockchip").
-	if got := ModeFromDescriptor(0x2207, PackBCDUSB(2, 0, 0), "USB-MSC", "rockchip"); got != ModeLoader {
+	if got := ModeFromDescriptor(0x2207, 0x350b, PackBCDUSB(2, 0, 0), "USB-MSC", "rockchip"); got != ModeLoader {
 		t.Errorf("bcdUSB 0x0200 with product+serial => %v, want LOADER", got)
 	}
-	if got := ModeFromDescriptor(0x2207, 0x0200, "USB-MSC", ""); got != ModeLoader {
+	if got := ModeFromDescriptor(0x2207, 0x350b, 0x0200, "USB-MSC", ""); got != ModeLoader {
 		t.Errorf("bcdUSB 0x0200 with product only => %v, want LOADER", got)
 	}
-	if got := ModeFromDescriptor(0x2207, 0x0200, "", "rockchip"); got != ModeLoader {
+	if got := ModeFromDescriptor(0x2207, 0x350b, 0x0200, "", "rockchip"); got != ModeLoader {
 		t.Errorf("bcdUSB 0x0200 with serial only => %v, want LOADER", got)
 	}
 	// Whitespace-only strings are not names.
-	if got := ModeFromDescriptor(0x2207, 0x0200, "  ", "\t"); got != ModeMaskrom {
+	if got := ModeFromDescriptor(0x2207, 0x350b, 0x0200, "  ", "\t"); got != ModeMaskrom {
 		t.Errorf("bcdUSB 0x0200 with blank names => %v, want MASKROM", got)
 	}
-	if got := ModeFromDescriptor(0x1234, PackBCDUSB(2, 0, 0), "USB-MSC", "rockchip"); got != ModeUnknown {
+	// 2207:0006 is the normal system's ADB gadget (pre_start_adbd.sh PID=0x0006
+	// on the Fydetab image), not a flash mode: names and bcdUSB must not turn
+	// it into LOADER (SIL-1469).
+	for _, tc := range []struct {
+		bcd       uint32
+		name, ser string
+	}{
+		{0x0200, "rk3xxx", "16EM84955F"},
+		{0x0200, "rk3xxx", ""},
+		{0x0201, "rk3xxx", "rockchip"},
+		{0x0200, "", ""},
+	} {
+		if got := ModeFromDescriptor(0x2207, RockchipADBProductID, tc.bcd, tc.name, tc.ser); got != ModeADB {
+			t.Errorf("2207:0006 bcdUSB 0x%04x names=%q/%q => %v, want ADB", tc.bcd, tc.name, tc.ser, got)
+		}
+	}
+	if got := ModeFromDescriptor(0x1234, 0x350b, PackBCDUSB(2, 0, 0), "USB-MSC", "rockchip"); got != ModeUnknown {
 		t.Errorf("foreign VID => %v, want UNKNOWN", got)
 	}
 }
@@ -283,7 +299,7 @@ func TestModeFromDescriptorRealFixtures(t *testing.T) {
 		if bcd&1 != 0 {
 			t.Fatalf("%s fixture is meant to exercise the bit0=0 path, got bcdUSB 0x%04x", tc.file, bcd)
 		}
-		got := ModeFromDescriptor(RockchipVendorID, bcd, name, serial)
+		got := ModeFromDescriptor(RockchipVendorID, 0x350b, bcd, name, serial)
 		if got != tc.wantMode {
 			t.Errorf("%s: bcdUSB 0x%04x product=%q serial=%q => %v, want %v", tc.file, bcd, name, serial, got, tc.wantMode)
 		}

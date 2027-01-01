@@ -73,7 +73,7 @@ export default {
   'phase.sample': '测速',
   'phase.rkaf-crc': 'RKAF CRC',
   'phase.md5': '镜像 MD5',
-  'phase.ul': '重置 / Download Boot',
+  'phase.ul': 'Download Boot',
   'phase.db': 'Download Boot',
   'phase.gpt': 'GPT / IDB',
   'phase.wl': '写入',
@@ -86,6 +86,7 @@ export default {
   'mode.loader': '已就绪',
   'mode.maskrom': '待刷写',
   'mode.unknown': '未知',
+  'mode.adb': '系统 ADB（非刷写）',
 
   // 镜像
   'source.local': '本地文件',
@@ -157,7 +158,6 @@ export default {
   // 重连
   'reconnect.title': '设备已断开',
   'reconnect.cause.db': '设备正在切换模式，浏览器会暂时断开连接。',
-  'reconnect.cause.maskrom': '设备正在重启进入 MASKROM（裸 MASKROM 没有名称字符串）；请在提示里重新授权新出现的 0x2207 设备，随后会从 MASKROM 做 Download Boot。',
   'reconnect.cause.unplug': '设备已经断开：拔线、重启或断电都会这样。',
   'reconnect.cause.error': '写入中止，设备状态未知。',
   'reconnect.cause.unknown': '设备不再响应。',
@@ -281,9 +281,10 @@ export default {
   'preflight.image.passQuickDefault': '结构与 PARM CRC 通过',
   'preflight.device.label': '设备已连接',
   'preflight.device.pending': '点「连接设备」，在弹出的窗口里选 Rockchip 设备。',
-  'preflight.device.loader': '设备已进入 LOADER（Pid=0x{pid}）：只读信息可以直接读；开始刷写时会先发 DEVICE_RESET(subcode=3) 重启进入 MASKROM，再由 MASKROM 做 Download Boot。',
+  'preflight.device.loader': '设备已进入 LOADER（Pid=0x{pid}）：只读信息可以直接读；开始刷写时仍会先用镜像自带 loader 做 Download Boot。',
   'preflight.device.maskrom': 'maskrom · DevNo={devNo} · Pid=0x{pid}。',
   'preflight.device.unknown': '设备模式未知：重新上电后刷新。',
+  'preflight.device.adb': '检测到 0x2207:0x0006（Mode=ADB）：这是平板正常启动后系统自带的 ADB 调试接口，不是刷写模式。请彻底关机，再按住 Vol+ 点电源进 LOADER，或按住主板 MASKROM/恢复键上电。',
   'preflight.loader.label': '引导程序与镜像匹配',
   'preflight.loader.pendingNoImage': '先选一个镜像。',
   'preflight.loader.pendingLoading': '正在从镜像里取出引导程序。',
@@ -299,7 +300,7 @@ export default {
   'preflight.plan.pass': '{items} 项 · {total} · 未覆盖 {uncovered}（{parts}）→ {mode}。',
   'preflight.plan.noParts': '无',
   'preflight.first.label': '可直接进入刷写模式',
-  'preflight.first.loader': '设备在 LOADER：写入前会先重置到 MASKROM 再 Download Boot（不会向运行中的 loader 发 0x0471/0x0472）；期间需要再授权两次（MASKROM 与随后的 LOADER），各 60 s。',
+  'preflight.first.loader': '设备在 LOADER：写入前仍会先发 Download Boot 加载镜像自带 loader（设备会重新枚举，需要在 60 s 内再授权一次）。',
   'preflight.first.maskrom': '写入的第一步就是 Download Boot。',
   'preflight.first.noLoader': '镜像里没有可用的引导程序，无法进入刷写模式。',
   'preflight.first.pending': '连接设备后会自动确认。',
@@ -308,6 +309,7 @@ export default {
   'preflight.readonly.dbPending': 'db 已发出但设备还没重新枚举为 LOADER：等它回来后 ld，再读只读信息。',
   'preflight.readonly.maskrom': '设备在 maskrom：第一条命令必须是 db。现在发 CBW（读取设备信息）既会被 STALL，也会弄脏这次上电周期。',
   'preflight.readonly.unknown': '设备模式未知：先 ld 看清楚。',
+  'preflight.readonly.adb': '设备是系统启动后的 ADB 接口（0x2207:0x0006），不是刷写模式，不能发送刷写命令。',
 
   // 校验详情
   'verify.check.image': '镜像已校验',
@@ -395,6 +397,7 @@ export default {
   'devices.unknown': '未知',
   'devices.needsBoot': ' · 需先 Download Boot',
   'devices.unflashable': '模式未知：不能写入',
+  'devices.adbHint': '（系统已启动的 ADB 接口，不是刷写模式：请彻底关机后重新进 LOADER/MASKROM）',
 
   // 压缩包
   'zip-source.notFile': 'zip: {name} 是目录，不是文件',

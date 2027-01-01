@@ -139,6 +139,8 @@ test('mode detection follows bcdUSB bit 0 plus the RK3588 name-string fallback',
   assert.equal(modeFromDescriptor(0x2207, 0x0200, '', 'rockchip'), 'LOADER');
   assert.equal(modeFromDescriptor(0x2207, 0x0200, '  ', '\t'), 'MASKROM');
   assert.equal(modeFromDescriptor(0x1234, 0x0200, 'USB-MSC', 'rockchip'), 'UNKNOWN');
+  assert.equal(modeFromDescriptor(0x2207, 0x0200, 'rk3xxx', 'SN', 0x0006), 'ADB');
+  assert.equal(modeFromDescriptor(0x2207, 0x0201, 'rk3xxx', 'SN', 0x0006), 'ADB');
 });
 
 test('only whitelisted read commands may ever be written', () => {
