@@ -278,6 +278,26 @@ func isRetryableTransferError(err error) bool {
 	return isTimeout(err) || isTransientTransferError(err)
 }
 
+// isUSBDisconnect reports whether err is the device disappearing from the bus
+// (WebUSB "The device was disconnected." / "A transfer error has occurred.",
+// or the simulator/replay disconnect sentinel). A STALL and a failed CSW are
+// device answers, not disconnects, and must never trigger reconnect logic.
+func isUSBDisconnect(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errDisconnected) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{"device was disconnected", "device disconnected", "transfer error", "babble"} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func isCancelled(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
@@ -316,6 +336,15 @@ type writer struct {
 	tracer           *tracer
 	now              func() time.Time
 	tag              uint32
+
+	// onLinkLost, when set, is called after a WRITE_LBA exchange fails with a
+	// USB disconnect and the normal transfer retries are exhausted. It returns
+	// nil once the transport has been replaced with the same device, and the
+	// exchange is retried from its exact starting LBA. Only previously
+	// confirmed exchanges are skipped.
+	onLinkLost    func(ctx context.Context, lba uint32, sectors uint16, cause error) error
+	reconnects    int
+	maxReconnects int
 }
 
 func newWriter(t rockusb.Transport, link rockusb.Link, opts Options, tr *tracer) *writer {
@@ -334,6 +363,10 @@ func newWriter(t rockusb.Transport, link rockusb.Link, opts Options, tr *tracer)
 	if readLimit == 0 {
 		readLimit = DefaultReadLimitSectors
 	}
+	maxReconnects := opts.MaxWriteReconnects
+	if maxReconnects == 0 {
+		maxReconnects = DefaultMaxWriteReconnects
+	}
 	return &writer{
 		transport:        t,
 		link:             link,
@@ -344,6 +377,7 @@ func newWriter(t rockusb.Transport, link rockusb.Link, opts Options, tr *tracer)
 		tracer:           tr,
 		now:              now,
 		tag:              0x52534B00, // "RSK" + counter, same base as the read session
+		maxReconnects:    maxReconnects,
 	}
 }
 
@@ -694,23 +728,48 @@ func (w *writer) Reset(ctx context.Context) error {
 // way back to a known state. WRITE_LBA is idempotent for the same LBA and
 // bytes. A STALL or a failed CSW is the device answering "no" and is never
 // retried.
+//
+// When a WRITE_LBA still fails with a USB disconnect after those retries, and
+// the runner supplied onLinkLost, the device may have reset and come back as
+// the same LOADER. The callback waits for that short window; on success the
+// same exchange is retried from its exact starting LBA (the failed chunk),
+// while every earlier exchange was confirmed by its CSW and is never resent.
 func (w *writer) command(ctx context.Context, op Op, lba uint32, sectors uint16, payload []byte) error {
 	attempts := w.retries + 1
 	if attempts < 1 {
 		attempts = 1
 	}
-	var lastErr error
-	for attempt := 1; attempt <= attempts; attempt++ {
-		err := w.exchange(ctx, op, lba, sectors, payload, attempt)
-		if err == nil {
-			return nil
+	for {
+		var lastErr error
+		for attempt := 1; attempt <= attempts; attempt++ {
+			err := w.exchange(ctx, op, lba, sectors, payload, attempt)
+			if err == nil {
+				return nil
+			}
+			lastErr = err
+			if !isRetryableTransferError(err) || attempt == attempts {
+				break
+			}
 		}
-		lastErr = err
-		if !isRetryableTransferError(err) || attempt == attempts {
-			return err
+		if op == OpWriteLBA && w.onLinkLost != nil && isUSBDisconnect(lastErr) {
+			if w.reconnects < w.maxReconnects {
+				w.reconnects++
+				if rerr := w.onLinkLost(ctx, lba, sectors, lastErr); rerr != nil {
+					return rerr
+				}
+				continue
+			}
+			// The device keeps dropping even after reconnecting the maximum
+			// number of times: surface it as a transient failure, not silence.
+			var werr *Error
+			if errors.As(lastErr, &werr) {
+				copy := *werr
+				copy.Detail = fmt.Sprintf("%s（已自动重连 %d 次仍掉线，停止重试）", werr.Detail, w.reconnects)
+				return &copy
+			}
 		}
+		return lastErr
 	}
-	return lastErr
 }
 
 func (w *writer) exchange(ctx context.Context, op Op, lba uint32, sectors uint16, payload []byte, attempt int) error {

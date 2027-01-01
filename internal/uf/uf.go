@@ -49,6 +49,19 @@ const (
 	// DefaultReenumPoll is the re-enumeration poll interval.
 	DefaultReenumPoll = 500 * time.Millisecond
 
+	// DefaultWriteReconnectTimeout bounds the automatic recovery after a
+	// transient USB disconnect during WRITE_LBA (SIL-1473). The device in
+	// SIL-1473 re-enumerated with the same descriptor 0.07 s after the failed
+	// transfer and the page saw it 1.6 s later, so a short window is enough; a
+	// longer absence is treated as a real loss rather than waited out.
+	DefaultWriteReconnectTimeout = 5 * time.Second
+	// DefaultWriteReconnectPoll is the reconnect poll interval.
+	DefaultWriteReconnectPoll = 100 * time.Millisecond
+	// DefaultMaxWriteReconnects caps how many link recoveries one run may
+	// perform, so a device that resets on every chunk stops with a clear error
+	// instead of looping forever.
+	DefaultMaxWriteReconnects = 3
+
 	// ErrCancelled is a local code: the caller cancelled the run. rkdeveloptool
 	// has no ERR_* value for cancellation because upstream cannot cancel.
 	ErrCancelled rockusb.ErrorCode = -14
@@ -206,6 +219,15 @@ type Options struct {
 	// ReenumTimeout and ReenumPoll tune the post-Download-Boot wait.
 	ReenumTimeout time.Duration
 	ReenumPoll    time.Duration
+	// WriteReconnectTimeout bounds the automatic recovery after a transient
+	// USB disconnect during WRITE_LBA. Zero means DefaultWriteReconnectTimeout.
+	WriteReconnectTimeout time.Duration
+	// WriteReconnectPoll is the reconnect poll interval. Zero means
+	// DefaultWriteReconnectPoll.
+	WriteReconnectPoll time.Duration
+	// MaxWriteReconnects caps link recoveries per run. Zero means
+	// DefaultMaxWriteReconnects; a negative value disables automatic recovery.
+	MaxWriteReconnects int
 	// Now and Sleep are test hooks; nil means time.Now / time.Sleep.
 	Now   func() time.Time
 	Sleep func(time.Duration)
@@ -291,6 +313,15 @@ func (o Options) normalize() (Options, []string) {
 	}
 	if o.ReenumPoll <= 0 {
 		o.ReenumPoll = DefaultReenumPoll
+	}
+	if o.WriteReconnectTimeout <= 0 {
+		o.WriteReconnectTimeout = DefaultWriteReconnectTimeout
+	}
+	if o.WriteReconnectPoll <= 0 {
+		o.WriteReconnectPoll = DefaultWriteReconnectPoll
+	}
+	if o.MaxWriteReconnects == 0 {
+		o.MaxWriteReconnects = DefaultMaxWriteReconnects
 	}
 	return o, warnings
 }

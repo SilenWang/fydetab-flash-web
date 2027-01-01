@@ -198,6 +198,8 @@ export default {
   'write.codeSuffix': ' ({code})',
   'write.unknownError': 'unknown error',
   'write.step.retry': 'Press “Start flashing” again; the page re-enters flash mode by itself.',
+  'write.step.transient': 'Transient device disconnect (not an image or write-logic error): put the device back into LOADER and press “Start flashing” again; already-confirmed chunks stay valid.',
+  'write.step.deviceChanged': 'The device came back in a different mode/descriptor (for example MASKROM or system ADB), so the write stopped; re-enter LOADER before trying again.',
   'write.step.power': 'If the device is gone, power-cycle it back into flash mode and press “Choose a device” again.',
   'write.step.cable': 'Try another cable or USB port; if it still fails, export the log.',
   'write.title.running': 'Flashing…',

@@ -2224,7 +2224,15 @@ function renderWriteFailure(error = {}) {
     number: error.code ? t('write.codeSuffix', { code: error.code }) : '',
   });
   ui.writeFailureDetail.textContent = [error.detail, error.hint].filter(Boolean).join(' ');
-  const steps = [t('write.step.retry'), t('write.step.power'), t('write.step.cable')];
+  // P14: a transient USB drop is not a fatal image/write error. Give the
+  // user the matching next step instead of the generic retry/power/cable list.
+  const stepKeys =
+    error.category === 'write-device-changed'
+      ? ['write.step.deviceChanged', 'write.step.power', 'write.step.cable']
+      : error.category === 'write-device-lost'
+        ? ['write.step.transient', 'write.step.power', 'write.step.cable']
+        : ['write.step.retry', 'write.step.power', 'write.step.cable'];
+  const steps = stepKeys.map((key) => t(key));
   ui.writeFailureSteps.replaceChildren(
     ...steps.map((text) => {
       const li = document.createElement('li');
