@@ -13,6 +13,7 @@ import { setLocale } from '../i18n.js';
 setLocale('zh');
 
 import { createLogStore, LEVELS } from '../logs.js';
+import { describeUsbDevice, deviceDescriptor } from '../devices.js';
 
 function fixedClock(start = '2026-10-25T19:20:29.123Z') {
   let t = new Date(start).getTime();
@@ -92,6 +93,24 @@ test('the NDJSON export parses back, header first', () => {
   assert.deepEqual(records.slice(1).map((record) => record.level), ['info', 'warn']);
   assert.equal(records[1].source, 'image');
   assert.match(records[1].ts, /^2026-10-25T/);
+});
+
+test('the NDJSON header carries device descriptors (bcdUSB/productName/serialNumber)', () => {
+  const store = createLogStore({ now: fixedClock() });
+  const device = describeUsbDevice(
+    { vendorId: 0x2207, productId: 0x350b, productName: 'USB-MSC', serialNumber: '87a72dac1d78fc10', bcdUSB: 0x0200 },
+    0,
+  );
+  const records = store.toNdjson({ devices: [deviceDescriptor(device)], selectedDevice: deviceDescriptor(device) })
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(records[0].type, 'header');
+  assert.equal(records[0].devices[0].bcdUSB, 0x0200);
+  assert.equal(records[0].devices[0].productName, 'USB-MSC');
+  assert.equal(records[0].devices[0].serialNumber, '87a72dac1d78fc10');
+  assert.equal(records[0].devices[0].officialMode, 'MASKROM');
+  assert.equal(records[0].selectedDevice.modeLabel, 'Loader');
 });
 
 test('the NDJSON export keeps an entry meta, so a transfer line carries stage/length/durationMs', () => {

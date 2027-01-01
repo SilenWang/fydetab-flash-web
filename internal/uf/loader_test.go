@@ -292,17 +292,29 @@ func (b *simBridge) mode() rockusb.MediaMode {
 }
 
 func (b *simBridge) raw(handle string, mode rockusb.MediaMode) deviceapi.RawInfo {
-	sub := uint8(0)
-	product := ""
-	if mode == rockusb.ModeLoader {
-		sub = 1
-		product = "USB-MSC"
+	// Default 0x0200 matches the real hardware fixtures; a test that models the
+	// bcdUSB bit0=1 official LOADER branch sets cfg.BCDUSB=0x0201.
+	bcdUSB := b.conn.cfg.BCDUSB
+	if bcdUSB == 0 {
+		bcdUSB = 0x0200
 	}
-	// A bare maskrom exposes no product string; only the LOADER has one.
+	product := ""
+	serial := ""
+	if mode == rockusb.ModeLoader {
+		product = "USB-MSC"
+		serial = "rockchip"
+		if bcdUSB&1 == 1 {
+			serial = "87a72dac1d78fc10"
+		}
+	}
+	// A bare maskrom exposes no product/serial strings; only the LOADER has them.
 	return deviceapi.RawInfo{
 		VendorID: rockusb.RockchipVendorID, ProductID: 0x350b,
-		USBVersionMajor: 2, USBVersionMinor: 0, USBVersionSubminor: sub,
-		ProductName: product, InterfaceNumber: 0, InterfaceClass: 0xff,
+		USBVersionMajor:    uint8((bcdUSB >> 8) & 0xff),
+		USBVersionMinor:    uint8((bcdUSB >> 4) & 0xf),
+		USBVersionSubminor: uint8(bcdUSB & 0xf),
+		ProductName:        product, SerialNumber: serial,
+		InterfaceNumber: 0, InterfaceClass: 0xff,
 		BulkIn: 0x81, BulkOut: 0x02, Handle: handle,
 	}
 }

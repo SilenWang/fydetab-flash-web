@@ -147,6 +147,30 @@ export function readOnlyGate({ device, dbDone, t = translate }) {
   return { enabled: false, reason: t('preflight.readonly.unknown') };
 }
 
+function hex4(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? `0x${value.toString(16).padStart(4, '0')}` : '?';
+}
+
+function loaderDescriptorKnown(device) {
+  return typeof device?.bcdUSB === 'number' && Number.isFinite(device.bcdUSB);
+}
+
+function loaderDescriptorDetail(device, t) {
+  const pid = (device.productId ?? 0).toString(16);
+  if (!loaderDescriptorKnown(device)) {
+    return t('preflight.device.loaderUnknown', { pid });
+  }
+  const bcdUSB = hex4(device.bcdUSB);
+  return (device.bcdUSB & 1) === 1
+    ? t('preflight.device.loaderDirect', { pid, bcdUSB })
+    : t('preflight.device.loaderDB', { pid, bcdUSB });
+}
+
+function loaderFirstCommandDetail(device, t) {
+  if (!loaderDescriptorKnown(device)) return t('preflight.first.loaderUnknown');
+  return (device.bcdUSB & 1) === 1 ? t('preflight.first.loader') : t('preflight.first.loaderDB');
+}
+
 /**
  * evaluatePreflight returns the checklist, whether a write may start, and the
  * read-only gate.
@@ -223,7 +247,7 @@ export function evaluatePreflight(input = {}) {
       id: CHECK_MASKROM,
       label: t('preflight.device.label'),
       status: 'pass',
-      detail: t('preflight.device.loader', { pid: (device.productId ?? 0).toString(16) }),
+      detail: loaderDescriptorDetail(device, t),
     });
   } else if (isADB(device)) {
     items.push({
@@ -333,16 +357,17 @@ export function evaluatePreflight(input = {}) {
     });
   }
 
-  // 4. Hard rule: db is the first command after power-on. Starting from
-  // LOADER still sends Download Boot with the image's own loader (SIL-1389),
-  // so the item passes while saying a re-enumeration/re-authorisation follows.
+  // 4. Hard rule: the first command follows official upgrade_tool's
+  // bcdUSB-bit0 classification (emUsbType = 1 + (bcdUSB & 1)). A bit0=0 device
+  // (MASKROM, or the named post-DB LOADER still reporting 0x0200) runs Download
+  // Boot first; a bit0=1 LOADER skips it and writes directly (SIL-1471).
   const loaderReady = loader && (loader.chipCheck === 'ok' || loader.chipCheck === 'unknown');
   if (isLoader(device)) {
     items.push({
       id: CHECK_FIRST_COMMAND,
       label: t('preflight.first.label'),
       status: 'pass',
-      detail: t('preflight.first.loader'),
+      detail: loaderFirstCommandDetail(device, t),
     });
   } else if (isMaskrom(device) && loaderReady) {
     items.push({

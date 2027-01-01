@@ -11,10 +11,16 @@
 | **LOADER** | `VID=0x2207`、`PID≠0x0006`，且 `bcdUSB bit0=1` 或 `bit0=0` 但 `productName`/`serialNumber` 非空（RK3588 db 后重新枚举仍报 `0x0200`，名称是 `USB-MSC` / `rockchip`） | `ld`、`desc`、`cd`、`sd`、`info`，以及完整的 `uf` 写入 |
 | **ADB** | `VID=0x2207` 且 `PID=0x0006`（`pre_start_adbd.sh` 写死 `PID=0x0006`；bcdUSB `0x0200`、manufacturer `rockchip`、product `rk3xxx`、serial=CPU serial） | **不能刷写**：这是系统正常启动后的 ADB 调试接口，不是 BootROM、也不是 usbplug LOADER；页面只展示并提示关机重进刷写模式，不把它交给 `db`/`uf` |
 
-> 本机 LOADER 与 MASKROM 的 `bcdUSB` 都是 `0x0200`（bit0=0），两者不能靠 bit0 区分；名字字符串只用于本工具的
-> 模式标签。官方 `upgrade_tool` 把 `0x0200` 两种模式都当 MASKROM 走同一条路：**LOADER 起步的 `uf` 也会先做
-> Download Boot**（0x0471 / 0x0472，加载镜像自带 loader），再写。官方流程里**没有** `DEVICE_RESET(subcode=3)`
-> 这一步：真机上它只会让平板重启并正常启动，随后枚举出来的 `2207:0006` 是系统的 ADB 接口，不是 MASKROM。
+> 模式标签（名字字符串回退）只用于页面展示；**是否做 Download Boot 只按官方 `bcdUSB bit0` 判定**
+> （`emUsbType = 1 + (bcdUSB & 1)`）：bit0=0 走 DB，bit0=1 直接写。禁止用名称字符串增删 DB 分支。
+> 目前两个已知样本（裸 MASKROM、db 后 `USB-MSC`/`rockchip` LOADER）的 bcdUSB 都是 `0x0200`，所以它们会
+> 先做 Download Boot；Vol+ 进的 LOADER（serial=CPU serial）descriptor 尚未取到，若其 bit0=0 但 STALL 掉
+> 0x0471 首包，runner 会记录矛盾并回退为直接写（见 `docs/protocol-notes.md` §9.9）。官方流程里**没有**
+> `DEVICE_RESET(subcode=3)` 这一步：真机上它只会让平板重启并正常启动，随后枚举出来的 `2207:0006` 是系统
+> 的 ADB 接口，不是 MASKROM。
+>
+> 页面设备行、导出的 NDJSON header（`devices[]` 与 `device`）以及 P9 诊断 `thoriumos-diag.json` 的 `device`
+> 都带 `bcdUSB`、`productName`、`serialNumber` 和 `officialMode`，下一轮可直接据此判定分支。
 
 > 为什么 maskrom 下读不到信息：裸 maskrom 不接受 rockusb 的 bulk CBW，5 条只读命令的 31 字节 CBW 全部被
 > STALL（M0b 真机实测，见 `internal/rockusb/testdata/maskrom-cbw-stall.json`）。所以**上电后的第一条命令

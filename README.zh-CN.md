@@ -26,8 +26,9 @@ macOS、Linux、Windows、ARM 小主机 —— 不必再迁就官方 `upgrade_to
 ## 刷一台设备
 
 1. **进刷写模式。** 平板关机，接好 USB，按住 **Vol+**，点一下 **电源**，先松电源再松 Vol+。
-   不论进的是 MASKROM 还是 LOADER，开始写入都会先用镜像自带 loader 发一次 Download Boot（设备会重新
-   枚举，弹出重连向导后 60 s 内再授权一次）。进的是 MASKROM 时，在此之前不要点任何读取按钮。
+   写入是否先发 Download Boot 按官方 `bcdUSB bit0` 判定（bit0=0 先 Download Boot 并重新授权，bit0=1
+   直接写）；当前样本 `0x0200` 会先做 Download Boot。Vol+ 进的 LOADER 若 STALL 掉 `0x0471`，工具会
+   记录描述符并自动回退为直接写。进的是 MASKROM 时，在此之前不要点任何读取按钮。
    若设备列表只出现 `2207:0006`（Mode=ADB），那是平板已正常启动后的系统 ADB 接口，不是刷写模式：
    请彻底关机后重新进 LOADER/MASKROM。
 2. **授权路径。** 点顶部「授权路径」选下载目录；未授权时「下载镜像」与「从下载目录选择」不可用，

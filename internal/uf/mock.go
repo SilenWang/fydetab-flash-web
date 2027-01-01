@@ -321,9 +321,12 @@ func cswBytes(tag uint32, status byte) []byte {
 }
 
 // ReplaySession is one enumeration: the frames of that device instance plus its
-// mode. A Download Boot session is followed by a LOADER session.
+// mode. A Download Boot session is followed by a LOADER session. BCDUSB (0
+// keeps the historical 0x0200) selects which official emUsbType branch the
+// session models: bit0=0 -> Download Boot, bit0=1 -> direct LOADER write.
 type ReplaySession struct {
 	Mode   rockusb.MediaMode
+	BCDUSB uint32
 	Frames []Frame
 }
 
@@ -357,7 +360,11 @@ func (c *ReplayConnector) Open(ctx context.Context) (rockusb.Transport, rockusb.
 	c.next++
 	t := NewReplayTransport(s.Frames)
 	c.opened = append(c.opened, t)
-	return t, simLink(s.Mode), nil
+	link := simLink(s.Mode)
+	if s.BCDUSB != 0 {
+		link.BCDUSB = s.BCDUSB
+	}
+	return t, link, nil
 }
 
 // Close counts releases; the replay device has no interface to release.
@@ -422,6 +429,15 @@ type SimConfig struct {
 	// nothing (like a real bare BootROM) until Download Boot data arrives,
 	// after which Open returns a LOADER device.
 	Mode rockusb.MediaMode
+	// BCDUSB is the descriptor version reported by the device (default
+	// 0x0200, matching both real hardware fixtures). Bit0=1 models the
+	// official emUsbType=LOADER branch that skips Download Boot.
+	BCDUSB uint32
+	// ControlStall makes every Download Boot vendor control transfer STALL,
+	// like the Vol+ LOADER (2207:350b, serial=CPU serial) observed in
+	// SIL-1469. The device keeps its LOADER transport usable afterwards so
+	// the runner's direct-write fallback can be exercised.
+	ControlStall bool
 	// Chip is the READ_CHIP_INFO text; default "3588".
 	Chip string
 	// FlashSectors is READ_FLASH_INFO's uiFlashSize; default 2 MiB worth
@@ -513,7 +529,19 @@ func newSimulator(cfg SimConfig, mode rockusb.MediaMode, fl *simFlash) *Simulato
 			copy(fl.data[off:], cfg.IDB)
 		}
 	}
-	sim := &Simulator{cfg: cfg, mode: mode, fl: fl, link: simLink(mode), faults: append([]SimFault(nil), cfg.Faults...)}
+	link := simLink(mode)
+	if cfg.BCDUSB != 0 {
+		link.BCDUSB = cfg.BCDUSB
+	}
+	if mode == rockusb.ModeLoader {
+		link.ProductName = "USB-MSC"
+		link.SerialNumber = "rockchip"
+		if cfg.BCDUSB != 0 && cfg.BCDUSB&1 == 1 {
+			link.ProductName = "USB-MSC"
+			link.SerialNumber = "87a72dac1d78fc10"
+		}
+	}
+	sim := &Simulator{cfg: cfg, mode: mode, fl: fl, link: link, faults: append([]SimFault(nil), cfg.Faults...)}
 	return sim
 }
 
@@ -522,7 +550,8 @@ func simLink(mode rockusb.MediaMode) rockusb.Link {
 		InterfaceNumber: 0, InterfaceClass: 0xff,
 		BulkIn: 0x81, BulkOut: 0x02,
 		VendorID: rockusb.RockchipVendorID, ProductID: 0x350b,
-		Mode: mode,
+		Mode:   mode,
+		BCDUSB: 0x0200,
 	}
 }
 
@@ -595,6 +624,10 @@ func (s *Simulator) ControlOut(requestType, request, value, index uint16, data [
 	if s.mode != rockusb.ModeMaskrom && s.mode != rockusb.ModeLoader {
 		return 0, &Error{Code: rockusb.ErrDeviceNotSupport, CodeName: rockusb.ErrDeviceNotSupport.String(),
 			Stage: "control", Detail: "Download Boot vendor requests need MASKROM or LOADER (0x0200)"}
+	}
+	if s.cfg.ControlStall {
+		s.failures = append(s.failures, "control STALL (Download Boot rejected by LOADER)")
+		return 0, errStalled
 	}
 	s.controls = append(s.controls, SimControl{Request: index, Value: value, Length: len(data)})
 	s.booted = true
@@ -888,6 +921,15 @@ func (c *SimConnector) Simulators() []*Simulator {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]*Simulator(nil), c.sims...)
+}
+
+// First is the starting simulator instance (before any re-enumeration).
+func (c *SimConnector) First() *Simulator {
+	sims := c.Simulators()
+	if len(sims) == 0 {
+		return nil
+	}
+	return sims[0]
 }
 
 // Last is the most recently opened simulator (the LOADER one after a boot).

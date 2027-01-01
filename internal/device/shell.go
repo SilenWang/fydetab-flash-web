@@ -596,6 +596,9 @@ func (s *Shell) openSession(devNo int) (*rockusb.Session, error) {
 		VendorID:        info.VendorID,
 		ProductID:       info.ProductID,
 		Mode:            info.Mode,
+		BCDUSB:          info.BCDUSB,
+		ProductName:     info.ProductName,
+		SerialNumber:    info.SerialNumber,
 	}
 	s.seq = 0
 	s.session = rockusb.NewSession(transport, link, rockusb.Options{

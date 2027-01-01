@@ -102,7 +102,7 @@ connect ── MASKROM 或 LOADER ──> Download Boot(ul，镜像自带 loader
 ### 失败、重新枚举与续跑
 
 - Download Boot 完成后设备会重新枚举。runner 轮询 `Connector.Open` 直到看到可刷写设备（LOADER 或
-  无名称字符串的 MASKROM，二者在官方判据里都是 `bcdUSB bit0=0`；`2207:0006` ADB 被排除），
+  无名称字符串的 MASKROM；`2207:0006` ADB 被排除），
   默认 20 s；浏览器授权绑定 USB 实例，通常需要用户再点一次“授权设备”，所以超时提示
   直接写明这一点。
 - device 掉线 / CSW failed / 超时耗尽时，`RunError` 带：
@@ -325,9 +325,10 @@ category `loader-chip-mismatch`），**一次 `Open` 都不会发生**。这是�
 `uf.BridgeConnector`（`internal/uf/bridge.go`）是 M3b 的绑定层：
 
 - `Open` 先 `Bridge.List()`，按模式选设备：`MaskromFirst` 第一次优先 MASKROM（没有时回退 LOADER），
-  Download Boot 之后要 LOADER（模式判定是 `bcdUSB bit0` + 名称字符串回退，见
-  [protocol-notes.md §6](protocol-notes.md#6-设备模式判定)）；无论起步是 MASKROM 还是 LOADER，
-  `uf` 都会先做 Download Boot；
+  Download Boot 之后要 LOADER（页面模式标签用 `bcdUSB bit0` + 名称字符串回退，见
+  [protocol-notes.md §6](protocol-notes.md#6-设备模式判定)）；是否做 Download Boot 只看官方
+  `bcdUSB bit0`（`DecideBoot`，见 [protocol-notes.md §9.9](protocol-notes.md)）：bit0=1 的 LOADER
+  直接写，bit0=0 先做 DB；bit0=0 的 LOADER 若在 0x0471 首包 STALL 则回退直接写并记录矛盾；
 - 优先按页面给的 opaque `Handle` 打开（设备列表重排也不会开错板子），失败再退回到“期望模式的第一台”；
 - `Link` 从 `device.Info` 派生，页面的接口/端点扫描仍然是唯一知道 descriptor 的地方；
 - `LastSeen()` 留给页面解释“为什么没找到设备”（最常见的是重新枚举导致按实例授权失效）。

@@ -15,8 +15,9 @@
 
 1. 平板进 **MASKROM 或 LOADER**（按住恢复键上电或按板子说明短接），USB 接入。
    MASKROM 下**这一轮上电后不要先点任何读取按钮**——第一条命令必须是 Download Boot；LOADER 下只读信息
-   可以安全读取，但**开始写入时页面仍会先用镜像自带 loader 做一次 Download Boot**（与官方 upgrade_tool
-   对 `0x0200` 两种模式的路径一致），设备会重新枚举，需要再授权一次。
+   可以安全读取。是否先做 Download Boot 按官方 `bcdUSB bit0` 判定（`emUsbType = 1 + (bcdUSB & 1)`）：
+   bit0=0（含当前两个已知样本 `0x0200`）先做 Download Boot 并重新授权；bit0=1 官方跳过 Download Boot
+   直接写。Vol+ 进的 LOADER 若拒绝 `0x0471`（STALL）且 0 字节发出，页面会自动回退为直接写并记录矛盾。
 2. 打开页面：**已授权过的设备会自动列出来**（刷新页面不用再手点刷新）；第一次用或授权失效时，在 **设备**
    里点 **连接设备**，在浏览器弹窗里选那个 `0x2207` 设备。连上就自动选中。
    若只看到 **`2207:0006`（Mode=ADB）**，说明平板已启动到系统，`0006` 是系统的 ADB 接口而不是刷写模式；
@@ -257,7 +258,9 @@ CBW 上限）的路径已在核心里实现，页面沿用该协商结果。内�
 导出 NDJSON 的 `meta` 里带 `stage`（`cbw` / `data` / `csw`）、`length`、`durationMs`；同一块的
 cbw + data + csw 总是成组出现。为不超过日志 5000 条的内存上限，trace 按交换自适应采样（约几百条；
 重试与失败传输不丢），日志里会写明保留了多少 / 共多少；导出 header 的 `probe`（固定 `enabled: false`）
-与 `transferLimit` 记录本次是否采用过探测上限（页面默认 `null`）。
+与 `transferLimit` 记录本次是否采用过探测上限（页面默认 `null`）。header 还带 `devices[]` 与
+`selectedDevice`：每个设备的 `bcdUSB`、`productName`、`serialNumber`、`mode`、`officialEmUsbType`/
+`officialMode`，以及 `device.bcdUSB` 等字段——排查模式分支时不需要再看页面设备行。
 
 怎么看一次刷写的日志：
 

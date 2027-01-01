@@ -19,11 +19,16 @@ setLocale('zh');
 import {
   ROCKCHIP_VENDOR_ID,
   describeUsbDevice,
+  deviceCardMeta,
+  deviceDescriptor,
   deviceSummaryLines,
   listUsbDevices,
   matchAfterReenumeration,
   mergeShellState,
   modeFromBcdUsb,
+  officialEmUsbType,
+  officialModeLabel,
+  officialNeedsDownloadBoot,
   selectedDevice,
 } from '../devices.js';
 
@@ -112,7 +117,9 @@ test('the two real descriptors from the hardware report decide mode by name stri
   assert.equal(loader.bcdUSB, 0x0200, 'the RK3588 LOADER still reports bcdUSB 0x0200');
   assert.equal(loader.mode, 'LOADER');
   assert.equal(loader.modeLabel, 'Loader');
-  assert.equal(loader.needsDownloadBoot, false);
+  // Official emUsbType is still 1 for 0x0200, so Download Boot runs first even
+  // though the page's name-string mode is LOADER (SIL-1471).
+  assert.equal(loader.needsDownloadBoot, true);
   assert.equal(loader.productName, 'USB-MSC');
   assert.equal(loader.serialNumber, 'rockchip');
 });
@@ -149,6 +156,47 @@ test('a described device carries every field the list shows', () => {
   const unknown = describeUsbDevice(usbDevice({}), 4);
   assert.equal(unknown.mode, 'UNKNOWN');
   assert.equal(unknown.flashable, false);
+});
+
+test('official emUsbType follows bcdUSB bit0 only (not name strings)', () => {
+  assert.equal(officialEmUsbType(0x0200), 1);
+  assert.equal(officialEmUsbType(0x0201), 2);
+  assert.equal(officialEmUsbType(0x0210), 1);
+  assert.equal(officialEmUsbType(undefined), null);
+  assert.equal(officialModeLabel(0x0200), 'MASKROM');
+  assert.equal(officialModeLabel(0x0201), 'LOADER');
+  assert.equal(officialModeLabel(undefined), 'UNKNOWN');
+  assert.equal(officialNeedsDownloadBoot(0x0200), true);
+  assert.equal(officialNeedsDownloadBoot(0x0201), false);
+  assert.equal(officialNeedsDownloadBoot(0x0200, 'ADB'), false);
+
+  // The real post-DB LOADER is named but still bcdUSB 0x0200: official
+  // emUsbType stays 1 while the page mode label remains LOADER.
+  const loader = describeUsbDevice(realUsbDevice('loader.device.json'), 0);
+  assert.equal(loader.mode, 'LOADER');
+  assert.equal(loader.officialEmUsbType, 1);
+  assert.equal(loader.officialMode, 'MASKROM');
+
+  const bitOne = describeUsbDevice(usbDevice({ bcdUSB: 0x0201, productName: 'USB-MSC', serialNumber: '87a72dac1d78fc10' }), 0);
+  assert.equal(bitOne.mode, 'LOADER');
+  assert.equal(bitOne.officialEmUsbType, 2);
+  assert.equal(bitOne.officialMode, 'LOADER');
+});
+
+test('device card and NDJSON descriptor keep bcdUSB, productName and serialNumber', () => {
+  const loader = describeUsbDevice(usbDevice({ bcdUSB: 0x0200, productName: 'USB-MSC', serialNumber: '87a72dac1d78fc10' }), 0);
+  const meta = deviceCardMeta(loader);
+  assert.match(meta, /bcdUSB 0x0200/);
+  assert.match(meta, /87a72dac1d78fc10/);
+  assert.match(meta, /Loader/);
+
+  const descriptor = deviceDescriptor(loader);
+  assert.equal(descriptor.bcdUSB, 0x0200);
+  assert.equal(descriptor.productName, 'USB-MSC');
+  assert.equal(descriptor.serialNumber, '87a72dac1d78fc10');
+  assert.equal(descriptor.officialEmUsbType, 1);
+  assert.equal(descriptor.officialMode, 'MASKROM');
+  assert.equal(descriptor.flashable, true);
 });
 
 test('listUsbDevices lists every Rockchip device and explains an empty or missing browser', async () => {
@@ -210,7 +258,8 @@ test('the WebUSB rows and the core ld rows merge on serial and VID:PID', () => {
   const matched = merged.find((row) => row.serialNumber === 'rockchip');
   assert.equal(matched.devNo, 1, 'the shell DevNo is what cd/db act on');
   assert.equal(matched.mode, 'LOADER', 'the core read the mode through the device; it wins');
-  assert.equal(matched.needsDownloadBoot, false);
+  // loaderDevice() reports bcdUSB 0x0200 -> official emUsbType=1 -> Download Boot.
+  assert.equal(matched.needsDownloadBoot, true);
   assert.equal(matched.selected, true);
   assert.equal(matched.source, 'usb+shell');
 
@@ -284,7 +333,13 @@ test('a device row shows VID:PID, serial, bcdUSB and what it needs next', () => 
   const loaderLines = deviceSummaryLines(loader);
   assert.match(loaderLines[0], /Loader/);
   assert.match(loaderLines[1], /rockchip/);
-  assert.doesNotMatch(loaderLines[1], /Download Boot/);
+  assert.match(loaderLines[1], /Download Boot/);
+
+  // A bit0=1 LOADER is the official emUsbType=2 branch: no Download Boot.
+  const bitOne = describeUsbDevice(loaderDevice({ bcdUSB: 0x0201 }), 0);
+  const bitOneLines = deviceSummaryLines(bitOne);
+  assert.match(bitOneLines[1], /0x0201/);
+  assert.doesNotMatch(bitOneLines[1], /Download Boot/);
 
   const unknown = deviceSummaryLines(describeUsbDevice(usbDevice({}), 0));
   assert.match(unknown.at(-1), /不能写入/);

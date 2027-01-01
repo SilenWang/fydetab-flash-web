@@ -27,8 +27,9 @@ WebAssembly, USB goes through WebUSB, and images never leave your machine.
 ## Flash a device
 
 1. **Enter flash mode.** Power the tablet off, connect USB, hold **Vol+**, tap **Power**, then release Power
-   and Vol+. A write always starts with Download Boot using the loader inside the image, from both MASKROM
-   and LOADER (the board re-enumerates, so keep the re-authorisation prompt happy within 60 s). In MASKROM
+   and Vol+. Whether a write sends Download Boot first follows official `bcdUSB bit0` (bit0=0: Download Boot
+   then re-authorise; bit0=1: direct write); the known samples report `0x0200` and take Download Boot. If a
+   Vol+ LOADER STALLs `0x0471`, the runner records the descriptor and falls back to a direct write. In MASKROM
    click no read button before that — the first command must be Download Boot. If the device list only shows
    `2207:0006` (Mode=ADB), the tablet has booted the normal system and that is its ADB interface, not a flash
    mode: power it off and re-enter LOADER/MASKROM.
