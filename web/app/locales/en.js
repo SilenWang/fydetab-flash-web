@@ -168,6 +168,7 @@ export default {
   'device.reconnectCleared': 'Reconnect prompt cleared ({reason})',
   'device.enteredLoader': 'The device is in LOADER',
   'device.disconnected': 'The device disconnected',
+  'device.descriptorLog': 'Device descriptor {vid}:{pid} · {mode} · bcdUSB {bcdUSB} · productName {productName} · serialNumber {serialNumber} · official emUsbType {officialEmUsbType} ({officialMode})',
 
   // ---------------------------------------------------------- reconnect
   'reconnect.title': 'Device disconnected',

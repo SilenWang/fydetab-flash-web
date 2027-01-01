@@ -154,6 +154,7 @@ export default {
   'device.reconnectCleared': '重连提示已清除（{reason}）',
   'device.enteredLoader': '设备已进入 LOADER',
   'device.disconnected': '设备已断开',
+  'device.descriptorLog': '设备描述符 {vid}:{pid} · {mode} · bcdUSB {bcdUSB} · productName {productName} · serialNumber {serialNumber} · 官方 emUsbType {officialEmUsbType}（{officialMode}）',
 
   // 重连
   'reconnect.title': '设备已断开',

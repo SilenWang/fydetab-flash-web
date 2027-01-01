@@ -308,8 +308,10 @@ LOADER（`2207:350b`，serial `87a72dac1d78fc10`，不是 db 后的 `USB-MSC`/`r
 STALL（0 字节），报 `DB_BOOTROM_REJECTED (ERR_REQUEST_FAIL)`。该设备的 descriptor（bcdUSB/productName/
 serialNumber）尚未取到，因此：
 - 若它的 `bcdUSB bit0=1` → 官方本来就会跳过 DB，代码直接走 bit0=1 分支即可；
-- 若它的 `bcdUSB bit0=0` → 官方按 bit0 应先 DB，但真机 STALL 与官方规则矛盾，需要官方 `uf` 终端输出/
-  其他 LOADER 变体证据解释（官方前序步骤、Wait 条件或 PID 差异均待确认）；
+- 若它的 `bcdUSB bit0=0` → 官方按 bit0 应先 DB，但真机 STALL 与官方规则矛盾。**官方 `upgrade_tool` 输出不是
+  必需证据**（用户是 macOS arm64，无法运行官方 Linux x86-64 ELF，也不要求移植官方二进制）：验证方案按
+  「拿不到官方输出」设计——以本页复刻协议的 NDJSON descriptor、mock/replay 分支与真机 NDJSON 结果为准，
+  把矛盾记录为「待确认」项（官方前序步骤 / Wait 条件 / PID 差异）；
 - 当前实现为不拆机、只走 LOADER：bit0=0 的 LOADER 先按官方尝试 DB，若在 0x0471 首包 STALL 且 0 字节发出，
   则记录矛盾并**回退为用当前 usbplug 直接写**（`BootStrategy=loader-direct-after-db-rejected`）；
   descriptor 缺失时记录并按直接写处理（`loader-direct-descriptor-unknown`）。
@@ -321,6 +323,10 @@ serialNumber）尚未取到，因此：
 | 1 | 2（LOADER） | 跳过 Download Boot，直接用当前 usbplug 写 | `DecideBoot` → `official-loader-direct-write`，不开 control transfer、不等重新枚举 |
 | 0 | 1（MASKROM） | 先 Download Boot（0x0471/0x0472）再等重新枚举 | `DecideBoot` → `official-maskrom-download-boot` / `official-loader-download-boot`；若运行中的 LOADER 对首包 STALL 且 0 字节，回退直接写并记录 `loader-direct-after-db-rejected` |
 | 缺失 | 未知 | 无法判定 | 记录描述符缺失，按 LOADER 直接写（`loader-direct-descriptor-unknown`），并要求下一轮导出 NDJSON |
+
+Descriptor 采集不依赖官方工具：页面设备卡片显示 `mode · serial · bcdUSB`，连接时日志面板打印完整
+`设备描述符 … bcdUSB / productName / serialNumber / 官方 emUsbType`，NDJSON header 的 `devices[]` /
+`selectedDevice` / `device` 与 `thoriumos-diag.json` 的 `device` 都带同样字段。
 
 SIL-1389「LOADER 直接写 ~20–25% 掉线」发生时还没有 PR #28（`4aef860`）的两项 P1 修正：
 1. `TYPE: GPT` 镜像不再写 8 份 parameter 副本（只写主/备 GPT，`internal/uf/gpt.go` 的 `pp.GPT` 分支），

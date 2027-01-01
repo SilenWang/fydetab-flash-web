@@ -192,6 +192,7 @@ const state = {
   deviceState: null,
   usbDevices: [],
   deviceRows: [],
+  loggedDeviceDescriptors: new Set(),
   selectedKey: null,
   lastSelectedDevice: null,
   // Loader used by the core's `db`.
@@ -1450,9 +1451,37 @@ async function rediscoverDevices() {
   if (state.ready) await runLine('ld');
 }
 
+function logDeviceDescriptors(rows) {
+  for (const row of rows) {
+    const descriptor = deviceDescriptor(row);
+    if (!descriptor) continue;
+    const signature = JSON.stringify([
+      descriptor.key,
+      descriptor.bcdUSB,
+      descriptor.productName,
+      descriptor.serialNumber,
+      descriptor.mode,
+      descriptor.officialMode,
+    ]);
+    if (state.loggedDeviceDescriptors.has(signature)) continue;
+    state.loggedDeviceDescriptors.add(signature);
+    log.info('device', t('device.descriptorLog', {
+      vid: `0x${(descriptor.vendorId ?? 0).toString(16).padStart(4, '0')}`,
+      pid: `0x${(descriptor.productId ?? 0).toString(16).padStart(4, '0')}`,
+      mode: descriptor.modeLabel,
+      bcdUSB: typeof descriptor.bcdUSB === 'number' ? `0x${descriptor.bcdUSB.toString(16).padStart(4, '0')}` : '?',
+      productName: descriptor.productName || t('devices.unknown'),
+      serialNumber: descriptor.serialNumber || t('devices.noSerial'),
+      officialEmUsbType: descriptor.officialEmUsbType ?? '?',
+      officialMode: descriptor.officialMode || 'UNKNOWN',
+    }));
+  }
+}
+
 function renderDevices() {
   const rows = mergeShellState(state.usbDevices, state.deviceState);
   state.deviceRows = rows;
+  logDeviceDescriptors(rows);
 
   let current = selectedDevice(rows, state.selectedKey);
   if (!current && rows.length > 0) {
