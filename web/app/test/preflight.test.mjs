@@ -261,16 +261,37 @@ test('an already-bootstrapped LOADER device allows reads and writes', () => {
   assert.equal(byId(result, CHECK_FIRST_COMMAND).status, 'pass');
   // In LOADER the maskrom item is satisfied by the earlier db.
   assert.equal(byId(result, CHECK_MASKROM).status, 'pass');
-  // SIL-1444: since PR #28 the runner sends Download Boot from a LOADER start
-  // too (official upgrade_tool path), so the copy must not promise that a
-  // LOADER start skips it or needs no re-authorisation after re-enumeration.
+  // SIL-1471: loaderDevice carries bcdUSB 0x0201 (bit0=1 -> official
+  // emUsbType=2), so official uf skips Download Boot and writes directly.
+  const first = byId(result, CHECK_FIRST_COMMAND).detail;
+  assert.match(first, /跳过 Download Boot/);
+  assert.match(first, /直接/);
+  assert.doesNotMatch(first, /再授权/);
+  const device = byId(result, CHECK_MASKROM).detail;
+  assert.match(device, /跳过 Download Boot/);
+  assert.match(device, /emUsbType=2/);
+});
+
+test('a LOADER with bcdUSB bit0=0 follows the official Download Boot branch', () => {
+  const dbLoader = { ...loaderDevice, bcdUSB: 0x0200 };
+  const result = preflight({
+    devices: [dbLoader],
+    current: 2,
+    loader: goodLoader,
+    facts,
+    eraseMode: 'none',
+    eraseConfirmed: true,
+    dbDone: true,
+  });
+  assert.equal(result.canWrite, true);
   const first = byId(result, CHECK_FIRST_COMMAND).detail;
   assert.match(first, /Download Boot/);
-  assert.match(first, /再授权/);
-  assert.match(first, /60 s/);
+  assert.match(first, /emUsbType=1/);
+  assert.match(first, /STALL/);
+  assert.match(first, /回退/);
   const device = byId(result, CHECK_MASKROM).detail;
-  assert.match(device, /Download Boot/);
-  assert.doesNotMatch(device, /可以直接写/);
+  assert.match(device, /bcdUSB 0x0200/);
+  assert.match(device, /回退/);
 });
 
 test('a run in progress keeps the write button disabled', () => {

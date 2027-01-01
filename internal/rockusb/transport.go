@@ -65,6 +65,13 @@ type Link struct {
 	VendorID         uint16    `json:"vendorId"`
 	ProductID        uint16    `json:"productId"`
 	Mode             MediaMode `json:"mode"`
+	// Descriptor fields are carried so the write path can apply the official
+	// bcdUSB-bit0 rule (CRKScan::Wait emUsbType = 1 + (bcdUSB & 1)) and so the
+	// NDJSON log records the exact device the decision was made for (SIL-1471).
+	// BCDUSB == 0 means "not reported by this connector".
+	BCDUSB       uint32 `json:"bcdUSB,omitempty"`
+	ProductName  string `json:"productName,omitempty"`
+	SerialNumber string `json:"serialNumber,omitempty"`
 }
 
 // Transfer is one recorded USB transfer, shaped after the M0 probe trace so

@@ -495,6 +495,35 @@ func ModeFromDescriptor(vendorID, productID uint16, bcdUSB uint32, productName, 
 	return ModeMaskrom
 }
 
+// Official upUSBType is what upgrade_tool's CRKScan::Search/Wait computes:
+// emUsbType = 1 + (bcdUSB & 1). 1 is RKUSB_MASKROM and 2 is RKUSB_LOADER.
+// upgrade_tool never looks at product/serial strings for this decision.
+const (
+	OfficialUSBTypeMaskrom = 1
+	OfficialUSBTypeLoader  = 2
+)
+
+// OfficialEmUsbType mirrors upgrade_tool's CRKScan::Wait classification.
+// bcdUSB must be the packed value (major<<8 | minor<<4 | subminor).
+func OfficialEmUsbType(bcdUSB uint32) int {
+	return 1 + int(bcdUSB&0x0001)
+}
+
+// OfficialEmUsbTypeLabel renders the official type for logs and diagnostics.
+func OfficialEmUsbTypeLabel(bcdUSB uint32) string {
+	if OfficialEmUsbType(bcdUSB) == OfficialUSBTypeLoader {
+		return "LOADER"
+	}
+	return "MASKROM"
+}
+
+// OfficialNeedsDownloadBoot reports whether official upgrade_tool runs its
+// Download Boot step for a descriptor. Only emUsbType==1 (MASKROM, bcdUSB bit0
+// clear) takes that branch; a bit0=1 LOADER is written directly.
+func OfficialNeedsDownloadBoot(bcdUSB uint32) bool {
+	return OfficialEmUsbType(bcdUSB) == OfficialUSBTypeMaskrom
+}
+
 // PackBCDUSB packs WebUSB's usbVersion triple into the raw bcdUSB value.
 func PackBCDUSB(major, minor, subminor uint8) uint32 {
 	return uint32(major)<<8 | uint32(minor)<<4 | uint32(subminor)

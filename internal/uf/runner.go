@@ -173,6 +173,14 @@ type DeviceReport struct {
 	Flash          rockusb.FlashInfo `json:"flash"`
 	FlashKnown     bool              `json:"flashKnown"`
 	ReenumAttempts int               `json:"reenumAttempts,omitempty"`
+	// Descriptor and boot policy evidence (SIL-1471): the values the official
+	// bcdUSB-bit0 decision was made from, so a log is self-contained.
+	BCDUSB            uint32 `json:"bcdUSB,omitempty"`
+	ProductName       string `json:"productName,omitempty"`
+	SerialNumber      string `json:"serialNumber,omitempty"`
+	OfficialEmUsbType int    `json:"officialEmUsbType,omitempty"`
+	OfficialMode      string `json:"officialMode,omitempty"`
+	BootStrategy      string `json:"bootStrategy,omitempty"`
 }
 
 // LoaderReport is the identity of the loader a Download Boot would send, so a
@@ -263,6 +271,7 @@ type runner struct {
 
 	dev  *device
 	link rockusb.Link
+	boot BootDecision
 
 	loader []byte
 
@@ -413,12 +422,21 @@ func (r *runner) connect(ctx context.Context) error {
 		return err
 	}
 	r.rep.Device.Mode = r.link.Mode.String()
-	r.event(PhaseTest, "info", "", fmt.Sprintf("设备已连接：%s（VID 0x%04X, PID 0x%04X）", r.link.Mode, r.link.VendorID, r.link.ProductID))
+	r.rep.Device.BCDUSB = r.link.BCDUSB
+	r.rep.Device.ProductName = r.link.ProductName
+	r.rep.Device.SerialNumber = r.link.SerialNumber
+	r.boot = DecideBoot(r.link, r.plan.Loader != nil)
+	r.rep.Device.OfficialEmUsbType = r.boot.OfficialEmUsbType
+	r.rep.Device.OfficialMode = r.boot.OfficialMode
+	r.rep.Device.BootStrategy = string(r.boot.Strategy)
+	r.event(PhaseTest, "info", "", fmt.Sprintf("设备已连接：%s（VID 0x%04X, PID 0x%04X, bcdUSB 0x%04X, productName %q, serialNumber %q）",
+		r.link.Mode, r.link.VendorID, r.link.ProductID, r.link.BCDUSB, r.link.ProductName, r.link.SerialNumber))
+	r.event(PhaseBoot, "info", "", fmt.Sprintf("官方 emUsbType 判定：%s（%s）", r.boot.OfficialMode, r.boot.Reason))
 
 	var total int64
-	// Download Boot runs for a LOADER start too (official upgrade_tool treats
-	// bcdUSB=0x0200 as the same path), so the loader is always transferred.
-	if r.plan.Loader != nil {
+	// The loader bytes are only part of the transfer total when the selected
+	// strategy actually performs Download Boot.
+	if r.plan.Loader != nil && r.boot.DownloadBoot {
 		total += r.plan.Loader.Length
 	}
 	total += r.plan.IDB.Bytes
@@ -585,16 +603,25 @@ func (r *runner) bootIfNeeded(ctx context.Context) error {
 	}
 
 	// Official upgrade_tool classifies by bcdUSB bit 0 only (CRKScan::Wait:
-	// emUsbType = 1 + (bcdUSB & 1)); this board's Vol+ LOADER reports 0x0200
-	// too, so the official tool treats both entry modes as RKUSB_MASKROM and
-	// runs Download Boot first (upgrade_firmware removes DOWNLOADBOOT/
-	// WAITMASKROM steps for emUsbType==1 and calls CRKAndroidDevice::
-	// DownloadBoot directly, then CRKScan::Wait(..., RKUSB_MASKROM, 0, 0)).
-	// There is no DEVICE_RESET in that path: SIL-1469 showed subcode 3 just
-	// reboots the board into the normal system (ADB 2207:0006). Sending the
-	// image's own loader via Download Boot from LOADER is the official
-	// behaviour; skipping it left the stock loader in place and was the
-	// SIL-1389 field dropout.
+	// emUsbType = 1 + (bcdUSB & 1)). Product/serial strings do not add or
+	// remove the Download Boot step. The two branches are:
+	//   - bit0=0 (emUsbType=1, MASKROM): Download Boot first;
+	//   - bit0=1 (emUsbType=2, LOADER): write directly with the running usbplug.
+	// The Vol+ LOADER in SIL-1469 STALLs the BootROM request at 0x0471 even
+	// though it is already a LOADER; in that one case the transport is still
+	// valid, so the runner records the deviation and falls back to a direct
+	// write instead of retrying a known-bad control transfer.
+	if !r.boot.DownloadBoot {
+		r.rep.Notes = append(r.rep.Notes, r.boot.Reason)
+		if r.boot.Strategy == BootStrategyLoaderDirectUnknown {
+			r.rep.Warnings = append(r.rep.Warnings, "设备描述符缺少 bcdUSB：无法按官方 emUsbType 判定，已记录并按 LOADER 直接写")
+		}
+		r.event(PhaseBoot, "info", "", fmt.Sprintf("按官方 bcdUSB 语义跳过 Download Boot（%s）：直接使用当前 LOADER 写入", r.boot.Strategy))
+		r.beginPhase(PhaseBoot, "LOADER direct write")
+		r.endPhase("ok", r.boot.Reason)
+		return nil
+	}
+
 	r.event(PhaseBoot, "info", "", fmt.Sprintf("设备当前为 %s：先 Download Boot 加载镜像自带 loader", r.link.Mode))
 	r.beginPhase(PhaseBoot, "Download Boot")
 	loader := r.loader
@@ -634,8 +661,34 @@ func (r *runner) bootIfNeeded(ctx context.Context) error {
 	})
 	if dbErr != nil {
 		code := rockusb.CodeOf(dbErr)
+		classified := rockusb.AsDBError(dbErr)
+		// A LOADER already answered on the bulk endpoints; if it STALLs the
+		// BootROM-only 0x0471 at index 0 with zero bytes sent, the control
+		// endpoint refuses it but the running usbplug is still usable. Official
+		// bcdUSB-bit0 semantics predicted Download Boot here (bit0=0), so record
+		// the contradiction and take the direct-write branch rather than
+		// failing the user's only non-disassembly path (SIL-1471).
+		if r.link.Mode == rockusb.ModeLoader && classified != nil &&
+			classified.Category() == "first-block" && classified.Code == rockusb.ErrRequestFail {
+			r.boot.DownloadBoot = false
+			r.boot.Strategy = BootStrategyLoaderDirectFallback
+			r.rep.Device.BootStrategy = string(BootStrategyLoaderDirectFallback)
+			note := fmt.Sprintf("官方 emUsbType 判定为 %s（bcdUSB 0x%04X）应先 Download Boot，但运行中的 LOADER 在 0x0471 首包 STALL（0 字节）；已回退为 LOADER 直接写，使用设备当前 usbplug",
+				r.boot.OfficialMode, r.link.BCDUSB)
+			r.rep.Notes = append(r.rep.Notes, note)
+			r.event(PhaseBoot, "warn", "", note)
+			// The loader was not transferred, so remove it from the total.
+			if r.plan.Loader.Length > 0 {
+				r.total -= r.plan.Loader.Length
+				r.rep.TotalBytes = r.total
+				r.done = 0
+				r.progress(PhaseBoot, "", 0, 0, "LOADER direct write")
+			}
+			r.endPhase("fallback", note)
+			return nil
+		}
 		hint := "Download Boot 失败：确认设备处于 MASKROM 或 LOADER（官方工具对两种 0x0200 模式都先做 Download Boot）、loader 与芯片匹配，然后重新进一次 maskrom 再试。"
-		if classified := rockusb.AsDBError(dbErr); classified != nil {
+		if classified != nil {
 			if classified.Hint() != "" {
 				hint = classified.Hint()
 			}

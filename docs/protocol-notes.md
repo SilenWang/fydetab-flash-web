@@ -299,9 +299,36 @@ RK3588 官方 loader 的三段长度（2048 / 51200 / 88064）都对 4096 取余
 | PR #28/#31 | LOADER 起步也先 DB，再等 LOADER 重新枚举并重新授权（=官方路径） | 方向正确；但设备列表把系统启动后的 `2207:0006` 也标成 `Loader`，且真机测试没回传 NDJSON，无法确认用户当时是否在 60 s 窗口内完成了重新授权。 |
 | PR #32 | 自创 `DEVICE_RESET(subcode=3)` 想“先重启到 MASKROM” | 官方没有这一步；真机只是普通重启并正常启动，之后出现 `2207:0006`（ADB），页面永远等不到它以为的 MASKROM。已回退。 |
 
-结论：**按官方 `uf` 原样复现——`bcdUSB bit0` 分类、先把镜像 loader 通过 DB 换上去、再等重新枚举并授权、
-然后写盘——不要加名称字符串分支、不要跳 DB、不要自创 reset 子码。** 若同一 LOADER 下官方 `uf` 能完成而
-本工具失败，需用官方终端输出与页面 NDJSON 逐阶段对照（尤其是 DB 后重新授权是否完成）。
+结论的修正（SIL-1471 / P13）：官方只按 `bcdUSB bit0` 分类（`emUsbType = 1 + (bcdUSB & 1)`）：
+bit0=1（`RKUSB_LOADER(2)`）官方**跳过** Download Boot 直接写；bit0=0（`RKUSB_MASKROM(1)`）才先做 DB。
+名称字符串只用于页面的模式标签，不再参与是否 DB 的分支。**不再自创 reset 子码。**
+
+2027-01-01 16:48 的用户 NDJSON（`fydetab-flash-2027-01-01T16-48-36-615Z.ndjson`）又给出一个反例：Vol+ 进的
+LOADER（`2207:350b`，serial `87a72dac1d78fc10`，不是 db 后的 `USB-MSC`/`rockchip`）在 `0x0471` 首包直接
+STALL（0 字节），报 `DB_BOOTROM_REJECTED (ERR_REQUEST_FAIL)`。该设备的 descriptor（bcdUSB/productName/
+serialNumber）尚未取到，因此：
+- 若它的 `bcdUSB bit0=1` → 官方本来就会跳过 DB，代码直接走 bit0=1 分支即可；
+- 若它的 `bcdUSB bit0=0` → 官方按 bit0 应先 DB，但真机 STALL 与官方规则矛盾，需要官方 `uf` 终端输出/
+  其他 LOADER 变体证据解释（官方前序步骤、Wait 条件或 PID 差异均待确认）；
+- 当前实现为不拆机、只走 LOADER：bit0=0 的 LOADER 先按官方尝试 DB，若在 0x0471 首包 STALL 且 0 字节发出，
+  则记录矛盾并**回退为用当前 usbplug 直接写**（`BootStrategy=loader-direct-after-db-rejected`）；
+  descriptor 缺失时记录并按直接写处理（`loader-direct-descriptor-unknown`）。
+
+### 9.9 P13 / SIL-1471：官方 emUsbType 两分支与 Sil-1389 对照
+
+| bcdUSB bit0 | 官方 emUsbType | 官方行为 | 本工具代码行为 |
+|---|---|---|---|
+| 1 | 2（LOADER） | 跳过 Download Boot，直接用当前 usbplug 写 | `DecideBoot` → `official-loader-direct-write`，不开 control transfer、不等重新枚举 |
+| 0 | 1（MASKROM） | 先 Download Boot（0x0471/0x0472）再等重新枚举 | `DecideBoot` → `official-maskrom-download-boot` / `official-loader-download-boot`；若运行中的 LOADER 对首包 STALL 且 0 字节，回退直接写并记录 `loader-direct-after-db-rejected` |
+| 缺失 | 未知 | 无法判定 | 记录描述符缺失，按 LOADER 直接写（`loader-direct-descriptor-unknown`），并要求下一轮导出 NDJSON |
+
+SIL-1389「LOADER 直接写 ~20–25% 掉线」发生时还没有 PR #28（`4aef860`）的两项 P1 修正：
+1. `TYPE: GPT` 镜像不再写 8 份 parameter 副本（只写主/备 GPT，`internal/uf/gpt.go` 的 `pp.GPT` 分支），
+   避免副本覆盖 uboot 分区头；
+2. `TestDeviceReady` 的 CSW residue 协商官方块大小（`16 KiB << (residue>>24)`，不低于 128 扇区），
+   见 `internal/uf/runner.go` 的 `negotiatedTransferSectors`。
+当前 mock/replay 覆盖了「LOADER bit0=0 直接写 + 两项 P1 修正同时生效」的组合（`TestDirectLoaderWriteCarriesBothPR28P1Fixes`），
+但真机是否因此不再掉线仍需下一轮刷写日志确认。
 
 ## 10. M1 的状态机与命令
 

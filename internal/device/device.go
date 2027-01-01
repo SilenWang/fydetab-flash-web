@@ -37,20 +37,25 @@ type RawInfo struct {
 
 // Info is a listed device with the DevNo the CLI shows.
 type Info struct {
-	DevNo           int               `json:"devNo"`
-	VendorID        uint16            `json:"vendorId"`
-	ProductID       uint16            `json:"productId"`
-	BCDUSB          uint32            `json:"bcdUSB"`
-	USBVersion      string            `json:"usbVersion"`
-	ProductName     string            `json:"productName"`
-	SerialNumber    string            `json:"serialNumber"`
-	Mode            rockusb.MediaMode `json:"mode"`
-	ModeLabel       string            `json:"modeLabel"`
-	InterfaceNumber int               `json:"interfaceNumber"`
-	InterfaceClass  uint16            `json:"interfaceClass"`
-	BulkIn          uint8             `json:"bulkIn"`
-	BulkOut         uint8             `json:"bulkOut"`
-	Handle          string            `json:"handle,omitempty"`
+	DevNo        int               `json:"devNo"`
+	VendorID     uint16            `json:"vendorId"`
+	ProductID    uint16            `json:"productId"`
+	BCDUSB       uint32            `json:"bcdUSB"`
+	USBVersion   string            `json:"usbVersion"`
+	ProductName  string            `json:"productName"`
+	SerialNumber string            `json:"serialNumber"`
+	Mode         rockusb.MediaMode `json:"mode"`
+	ModeLabel    string            `json:"modeLabel"`
+	// OfficialEmUsbType is upgrade_tool's 1+(bcdUSB&1) classification: 1
+	// (MASKROM, runs Download Boot) or 2 (LOADER, no Download Boot). It is
+	// reported alongside the name-string Mode so logs show both (SIL-1471).
+	OfficialEmUsbType int    `json:"officialEmUsbType"`
+	OfficialMode      string `json:"officialMode"`
+	InterfaceNumber   int    `json:"interfaceNumber"`
+	InterfaceClass    uint16 `json:"interfaceClass"`
+	BulkIn            uint8  `json:"bulkIn"`
+	BulkOut           uint8  `json:"bulkOut"`
+	Handle            string `json:"handle,omitempty"`
 }
 
 // ModeLabel renders the mode the way upgrade_tool's `ld` prints it
@@ -73,20 +78,22 @@ func (raw RawInfo) Info(devNo int) Info {
 	bcdUSB := rockusb.PackBCDUSB(raw.USBVersionMajor, raw.USBVersionMinor, raw.USBVersionSubminor)
 	mode := rockusb.ModeFromDescriptor(raw.VendorID, raw.ProductID, bcdUSB, raw.ProductName, raw.SerialNumber)
 	return Info{
-		DevNo:           devNo,
-		VendorID:        raw.VendorID,
-		ProductID:       raw.ProductID,
-		BCDUSB:          bcdUSB,
-		USBVersion:      fmt.Sprintf("%d.%d.%d", raw.USBVersionMajor, raw.USBVersionMinor, raw.USBVersionSubminor),
-		ProductName:     raw.ProductName,
-		SerialNumber:    raw.SerialNumber,
-		Mode:            mode,
-		ModeLabel:       ModeLabel(mode),
-		InterfaceNumber: raw.InterfaceNumber,
-		InterfaceClass:  raw.InterfaceClass,
-		BulkIn:          raw.BulkIn,
-		BulkOut:         raw.BulkOut,
-		Handle:          raw.Handle,
+		DevNo:             devNo,
+		VendorID:          raw.VendorID,
+		ProductID:         raw.ProductID,
+		BCDUSB:            bcdUSB,
+		USBVersion:        fmt.Sprintf("%d.%d.%d", raw.USBVersionMajor, raw.USBVersionMinor, raw.USBVersionSubminor),
+		ProductName:       raw.ProductName,
+		SerialNumber:      raw.SerialNumber,
+		Mode:              mode,
+		ModeLabel:         ModeLabel(mode),
+		OfficialEmUsbType: rockusb.OfficialEmUsbType(bcdUSB),
+		OfficialMode:      rockusb.OfficialEmUsbTypeLabel(bcdUSB),
+		InterfaceNumber:   raw.InterfaceNumber,
+		InterfaceClass:    raw.InterfaceClass,
+		BulkIn:            raw.BulkIn,
+		BulkOut:           raw.BulkOut,
+		Handle:            raw.Handle,
 	}
 }
 

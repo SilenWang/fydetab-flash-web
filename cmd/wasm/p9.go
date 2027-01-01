@@ -42,6 +42,18 @@ type p9Error struct {
 type p9Device struct {
 	Mode  string `json:"mode"`
 	DevNo int    `json:"devNo"`
+	// Descriptor evidence (SIL-1471): sampled from the same WebUSB listing the
+	// core's `ld` just read, so thoriumos-diag.json carries bcdUSB/productName/
+	// serialNumber without the user having to read the device row.
+	VendorID          uint16 `json:"vendorId,omitempty"`
+	ProductID         uint16 `json:"productId,omitempty"`
+	BCDUSB            uint32 `json:"bcdUSB,omitempty"`
+	BCDUSBHex         string `json:"bcdUSBHex,omitempty"`
+	BCDUSBLowBit      int    `json:"bcdUSBLowBit,omitempty"`
+	ProductName       string `json:"productName,omitempty"`
+	SerialNumber      string `json:"serialNumber,omitempty"`
+	OfficialEmUsbType int    `json:"officialEmUsbType,omitempty"`
+	OfficialMode      string `json:"officialMode,omitempty"`
 }
 
 type p9DiagOptions struct {
@@ -169,6 +181,36 @@ func p9OpenSession() (*rockusb.Session, rockusb.MediaMode, *p9Error) {
 	}
 }
 
+// p9DeviceEvidence fills the descriptor fields from the current `ld` listing.
+func p9DeviceEvidence(mode rockusb.MediaMode) *p9Device {
+	d := &p9Device{Mode: mode.String()}
+	if shell == nil {
+		return d
+	}
+	res := shell.Exec("ld", nil, "")
+	if !res.OK {
+		return d
+	}
+	d.DevNo = res.State.Current
+	for _, info := range res.State.Devices {
+		if d.DevNo != 0 && info.DevNo != d.DevNo {
+			continue
+		}
+		d.DevNo = info.DevNo
+		d.VendorID = info.VendorID
+		d.ProductID = info.ProductID
+		d.BCDUSB = info.BCDUSB
+		d.BCDUSBHex = fmt.Sprintf("0x%04x", info.BCDUSB)
+		d.BCDUSBLowBit = int(info.BCDUSB & 1)
+		d.ProductName = info.ProductName
+		d.SerialNumber = info.SerialNumber
+		d.OfficialEmUsbType = info.OfficialEmUsbType
+		d.OfficialMode = info.OfficialMode
+		break
+	}
+	return d
+}
+
 func runP9Diag(opts p9DiagOptions, onEvent js.Value) *p9DiagPayload {
 	started := time.Now()
 	payload := &p9DiagPayload{PreliminaryRegion: lbdump.PreliminaryRegion()}
@@ -186,12 +228,9 @@ func runP9Diag(opts p9DiagOptions, onEvent js.Value) *p9DiagPayload {
 	}
 	defer shell.EndReadSession()
 
-	devNo := 0
-	if res := shell.Exec("ld", nil, ""); res.OK {
-		devNo = res.State.Current
-	}
-	payload.Device = &p9Device{Mode: mode.String(), DevNo: devNo}
-	p9Event(onEvent, "info", "connected", fmt.Sprintf("已连接设备（%s），开始只读诊断", mode.String()))
+	payload.Device = p9DeviceEvidence(mode)
+	p9Event(onEvent, "info", "connected", fmt.Sprintf("已连接设备（%s，bcdUSB %s，productName %q，serialNumber %q，官方 emUsbType %s），开始只读诊断",
+		mode.String(), payload.Device.BCDUSBHex, payload.Device.ProductName, payload.Device.SerialNumber, payload.Device.OfficialMode))
 
 	// READ_CAPABILITY says which loaders advertise READ_LBA / DirectLBA /
 	// first-4M access; the bits are part of the P9 evidence.
@@ -301,7 +340,7 @@ func runP9ReadDump(opts p9DumpOptions, onEvent, onChunk js.Value) *p9DumpPayload
 		return failWith(oerr.Kind, oerr.Message, errors.New(oerr.Detail))
 	}
 	defer shell.EndReadSession()
-	payload.Device = &p9Device{Mode: mode.String()}
+	payload.Device = p9DeviceEvidence(mode)
 	reader := &sessionReader{session: sess}
 
 	// Report where a dump should be (or would have been) so the page can show

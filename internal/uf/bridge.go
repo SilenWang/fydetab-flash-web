@@ -173,6 +173,9 @@ func linkOf(info deviceapi.Info) rockusb.Link {
 		VendorID:        info.VendorID,
 		ProductID:       info.ProductID,
 		Mode:            info.Mode,
+		BCDUSB:          info.BCDUSB,
+		ProductName:     info.ProductName,
+		SerialNumber:    info.SerialNumber,
 	}
 }
 

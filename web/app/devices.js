@@ -51,6 +51,60 @@ function hex4(value) {
   return typeof value === 'number' ? `0x${value.toString(16).padStart(4, '0')}` : '0x????';
 }
 
+// officialEmUsbType mirrors upgrade_tool's CRKScan::Wait:
+// emUsbType = 1 + (bcdUSB & 1). 1 means MASKROM (Download Boot first), 2 means
+// LOADER (write directly). Name strings never change this value (SIL-1471).
+export function officialEmUsbType(bcdUSB) {
+  if (typeof bcdUSB !== 'number' || !Number.isFinite(bcdUSB)) return null;
+  return 1 + (bcdUSB & 1);
+}
+
+/** officialModeLabel renders the official emUsbType branch for a descriptor. */
+export function officialModeLabel(bcdUSB) {
+  const type = officialEmUsbType(bcdUSB);
+  if (type == null) return 'UNKNOWN';
+  return type === 1 ? 'MASKROM' : 'LOADER';
+}
+
+/** officialNeedsDownloadBoot is the emUsbType==1 branch, never name strings. */
+export function officialNeedsDownloadBoot(bcdUSB, mode = '') {
+  if (mode === 'ADB') return false;
+  if (officialEmUsbType(bcdUSB) === 1) return true;
+  return mode === 'MASKROM'; // unknown descriptor on a bare bootrom
+}
+
+/** deviceCardMeta is the one-line descriptor shown under a device card. */
+export function deviceCardMeta(device, { t = translate } = {}) {
+  if (!device) return '';
+  return [
+    device.modeLabel,
+    t('devices.card.serial', { serial: device.serialNumber || t('devices.noSerial') }),
+    t('devices.card.bcdUSB', {
+      bcdUSB: typeof device.bcdUSB === 'number' ? `0x${device.bcdUSB.toString(16).padStart(4, '0')}` : t('devices.unknown'),
+    }),
+  ].join(' · ');
+}
+
+/** deviceDescriptor picks the fields the NDJSON header and diagnostics keep. */
+export function deviceDescriptor(device) {
+  if (!device) return null;
+  return {
+    key: device.key ?? null,
+    source: device.source ?? 'usb',
+    vendorId: device.vendorId ?? null,
+    productId: device.productId ?? null,
+    mode: device.mode ?? 'UNKNOWN',
+    modeLabel: device.modeLabel ?? modeLabel(device.mode),
+    bcdUSB: device.bcdUSB ?? null,
+    officialEmUsbType: officialEmUsbType(device.bcdUSB),
+    officialMode: officialModeLabel(device.bcdUSB),
+    productName: device.productName ?? '',
+    serialNumber: device.serialNumber ?? '',
+    devNo: device.devNo ?? null,
+    flashable: Boolean(device.flashable),
+  };
+}
+
 /**
  * describeUsbDevice turns one USBDevice into a row. `key` is stable across
  * re-lists only while the device stays enumerated: WebUSB drops the
@@ -80,12 +134,15 @@ export function describeUsbDevice(device, index = 0) {
     serialNumber,
     productName,
     bcdUSB: typeof version === 'number' ? version : null,
+    officialEmUsbType: officialEmUsbType(version),
+    officialMode: officialModeLabel(version),
     mode,
     modeLabel: modeLabel(mode),
-    // Both flash modes can be written: both run Download Boot first (official
-    // path for bcdUSB 0x0200). ADB/unknown are never flash targets.
+    // Both flash modes can be written. Whether Download Boot runs first follows
+    // official bcdUSB bit0, so a named LOADER still reporting 0x0200 also needs
+    // it (SIL-1471). ADB/unknown are never flash targets.
     flashable: mode === 'LOADER' || mode === 'MASKROM',
-    needsDownloadBoot: mode === 'MASKROM',
+    needsDownloadBoot: officialNeedsDownloadBoot(version, mode),
     devNo: null,
     selected: false,
   };
@@ -142,8 +199,10 @@ export function mergeShellState(usbDevices = [], shellState = null) {
       mode,
       modeLabel: shell.modeLabel ?? modeLabel(mode),
       bcdUSB: typeof shell.bcdUSB === 'number' ? shell.bcdUSB : row.bcdUSB,
+      officialEmUsbType: officialEmUsbType(typeof shell.bcdUSB === 'number' ? shell.bcdUSB : row.bcdUSB),
+      officialMode: officialModeLabel(typeof shell.bcdUSB === 'number' ? shell.bcdUSB : row.bcdUSB),
       flashable: mode === 'LOADER' || mode === 'MASKROM',
-      needsDownloadBoot: mode === 'MASKROM',
+      needsDownloadBoot: officialNeedsDownloadBoot(typeof shell.bcdUSB === 'number' ? shell.bcdUSB : row.bcdUSB, mode),
       selected: shellState?.current != null && shell.devNo === shellState.current,
     };
   });
@@ -161,10 +220,12 @@ export function mergeShellState(usbDevices = [], shellState = null) {
       serialNumber: shell.serialNumber ?? '',
       productName: shell.productName ?? '',
       bcdUSB: typeof shell.bcdUSB === 'number' ? shell.bcdUSB : null,
+      officialEmUsbType: officialEmUsbType(shell.bcdUSB),
+      officialMode: officialModeLabel(shell.bcdUSB),
       mode,
       modeLabel: shell.modeLabel ?? modeLabel(mode),
       flashable: mode === 'LOADER' || mode === 'MASKROM',
-      needsDownloadBoot: mode === 'MASKROM',
+      needsDownloadBoot: officialNeedsDownloadBoot(shell.bcdUSB, mode),
       devNo: shell.devNo ?? null,
       selected: shellState?.current != null && shell.devNo === shellState.current,
     });

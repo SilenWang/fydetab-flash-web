@@ -33,6 +33,8 @@ import {
   TARGET_DIR_KEY,
 } from './dir-access.js';
 import {
+  deviceCardMeta,
+  deviceDescriptor,
   listUsbDevices,
   matchAfterReenumeration,
   mergeShellState,
@@ -413,8 +415,21 @@ function exportLog() {
     plan: state.plan ? { ok: state.plan.ok, facts: state.plan.facts ?? null, error: state.plan.error ?? null } : null,
     probe: { enabled: false, lba: null },
     transferLimit: state.transferLimit ?? null,
+    // Descriptor evidence (SIL-1471): bcdUSB / productName / serialNumber of
+    // every listed device, so the next round does not need the user to read
+    // the device row or run another tool.
+    devices: (state.deviceRows ?? []).map(deviceDescriptor),
+    selectedDevice: deviceDescriptor(selectedDevice(state.deviceRows ?? [], state.selectedKey)),
     device: state.deviceState
-      ? { mode: state.deviceState.mode, current: state.deviceState.current, selected: state.selectedKey }
+      ? {
+          mode: state.deviceState.mode,
+          current: state.deviceState.current,
+          selected: state.selectedKey,
+          bcdUSB: selectedDevice(state.deviceRows ?? [], state.selectedKey)?.bcdUSB ?? null,
+          productName: selectedDevice(state.deviceRows ?? [], state.selectedKey)?.productName ?? null,
+          serialNumber: selectedDevice(state.deviceRows ?? [], state.selectedKey)?.serialNumber ?? null,
+          officialMode: selectedDevice(state.deviceRows ?? [], state.selectedKey)?.officialMode ?? null,
+        }
       : null,
   });
   downloadBlob(`fydetab-flash-${stamp()}.ndjson`, text, 'application/x-ndjson');
@@ -1469,11 +1484,9 @@ function renderDevices() {
       title.textContent = row.productName || t('device.rockchip');
       const meta = document.createElement('span');
       meta.className = 'device-meta';
-      // Mode plus, when two boards are plugged in, the only thing that tells
-      // them apart.
-      const parts = [modeText(row.mode)];
-      if (rows.length > 1 && row.serialNumber) parts.push(row.serialNumber);
-      meta.textContent = parts.join(' · ');
+      // Always show the descriptor values the official branch depends on:
+      // mode, serial and bcdUSB (SIL-1471). productName is the card title.
+      meta.textContent = deviceCardMeta(row);
       body.append(title, meta);
 
       const check = document.createElement('span');
