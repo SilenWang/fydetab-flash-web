@@ -8,14 +8,13 @@
 | 状态 | 判定 | 能做 |
 |---|---|---|
 | **MASKROM** | `bcdUSB bit0=0` 且 `productName`/`serialNumber` 都为空（裸 BootROM 无名称字符串） | `ld`、`desc`、`db`（**第一条命令必须是 `db`**；此前的任何 CBW 都会被 STALL 并弄脏上电周期） |
-| **LOADER** | `bcdUSB bit0=1`，或 `bit0=0` 但 `productName`/`serialNumber` 非空（RK3588 db 后重新枚举仍报 `0x0200`，名称是 `USB-MSC` / `rockchip`） | `ld`、`desc`、`cd`、`sd`、`info`，以及完整的 `uf` 写入 |
+| **LOADER** | `VID=0x2207`、`PID≠0x0006`，且 `bcdUSB bit0=1` 或 `bit0=0` 但 `productName`/`serialNumber` 非空（RK3588 db 后重新枚举仍报 `0x0200`，名称是 `USB-MSC` / `rockchip`） | `ld`、`desc`、`cd`、`sd`、`info`，以及完整的 `uf` 写入 |
+| **ADB** | `VID=0x2207` 且 `PID=0x0006`（`pre_start_adbd.sh` 写死 `PID=0x0006`；bcdUSB `0x0200`、manufacturer `rockchip`、product `rk3xxx`、serial=CPU serial） | **不能刷写**：这是系统正常启动后的 ADB 调试接口，不是 BootROM、也不是 usbplug LOADER；页面只展示并提示关机重进刷写模式，不把它交给 `db`/`uf` |
 
-> 本机 LOADER 与 MASKROM 的 `bcdUSB` 都是 `0x0200`（bit0=0），只能靠名称字符串区分。官方 `upgrade_tool`
-> 用 `1 + (bcdUSB & 1)` 分类，所以同一台设备在官方工具里也算 **MASKROM**，`uf` 会先做 Download Boot。
-> 但 `CRKUsbComm::RKU_DeviceRequest`（0x0471/0x0472 的唯一入口）只在设备类型为 `RKUSB_MASKROM` 时才发送；
-> 本工具能靠名称字符串认出「运行中的 LOADER」，真机上向它发这两个 BootROM 请求会让平板重启而不是重枚举
-> （SIL-1445）。因此 `uf` 在 LOADER 起步时先发 `DEVICE_RESET(subcode=3)`（`RST_RESETMASKROM_SUBCODE`）
-> 重启到 MASKROM，再从 MASKROM 做 Download Boot。
+> 本机 LOADER 与 MASKROM 的 `bcdUSB` 都是 `0x0200`（bit0=0），两者不能靠 bit0 区分；名字字符串只用于本工具的
+> 模式标签。官方 `upgrade_tool` 把 `0x0200` 两种模式都当 MASKROM 走同一条路：**LOADER 起步的 `uf` 也会先做
+> Download Boot**（0x0471 / 0x0472，加载镜像自带 loader），再写。官方流程里**没有** `DEVICE_RESET(subcode=3)`
+> 这一步：真机上它只会让平板重启并正常启动，随后枚举出来的 `2207:0006` 是系统的 ADB 接口，不是 MASKROM。
 
 > 为什么 maskrom 下读不到信息：裸 maskrom 不接受 rockusb 的 bulk CBW，5 条只读命令的 31 字节 CBW 全部被
 > STALL（M0b 真机实测，见 `internal/rockusb/testdata/maskrom-cbw-stall.json`）。所以**上电后的第一条命令

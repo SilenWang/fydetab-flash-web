@@ -247,7 +247,7 @@ func TestReplayDeviceDescriptorMatchesMaskrom(t *testing.T) {
 		t.Errorf("a bare maskrom exposes no name strings, fixture has %v/%v",
 			desc.USBDescriptor.ProductName, desc.USBDescriptor.SerialNumber)
 	}
-	if mode := ModeFromDescriptor(RockchipVendorID, bcd, "", ""); mode != ModeMaskrom {
+	if mode := ModeFromDescriptor(RockchipVendorID, 0x350b, bcd, "", ""); mode != ModeMaskrom {
 		t.Errorf("fixture descriptor maps to %v, want MASKROM", mode)
 	}
 	if desc.Link.BulkIn != 1 || desc.Link.BulkOut != 2 {

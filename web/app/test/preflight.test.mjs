@@ -18,6 +18,7 @@ import {
   readOnlyGate,
   isMaskrom,
   isLoader,
+  isADB,
   deviceMode,
   currentDevice,
   formatBytes,
@@ -154,6 +155,30 @@ test('the Go device state (numeric mode + modeLabel) passes the same gates', () 
   const realMaskrom = { ...realLoader, bcdUSB: 0x0200, mode: 1, modeLabel: 'Maskrom' };
   assert.equal(isMaskrom(realMaskrom), true);
   assert.equal(isLoader(realMaskrom), false);
+
+  // 2207:0006 serialises as mode 3 + label ADB: not a flash mode, and the
+  // checklist must say why rather than pretend it is LOADER (SIL-1469).
+  const adb = { devNo: 1, vendorId: 0x2207, productId: 0x0006, bcdUSB: 0x0200, mode: 3, modeLabel: 'ADB' };
+  assert.equal(deviceMode(adb), 'ADB');
+  assert.equal(isADB(adb), true);
+  assert.equal(isLoader(adb), false);
+  assert.equal(isMaskrom(adb), false);
+  const blocked = preflight({
+    devices: [adb],
+    current: 1,
+    loader: goodLoader,
+    facts,
+    eraseMode: 'none',
+    eraseConfirmed: true,
+  });
+  assert.equal(blocked.ready, false);
+  assert.equal(blocked.canWrite, false);
+  assert.equal(blocked.canDb, false);
+  assert.ok(blocked.blocking.includes(CHECK_MASKROM));
+  assert.match(byId(blocked, CHECK_MASKROM).detail, /0x0006|0006/);
+  assert.match(byId(blocked, CHECK_MASKROM).detail, /ADB/);
+  assert.equal(blocked.readOnly.enabled, false);
+  assert.match(blocked.readOnly.reason, /ADB/);
 });
 
 test('a loader built for another chip blocks the write', () => {

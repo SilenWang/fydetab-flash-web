@@ -351,13 +351,6 @@ const (
 	// EventTagReenumDone marks the LOADER being back; the page clears the
 	// prompt.
 	EventTagReenumDone = "reenum-done"
-	// EventTagMaskromWait marks the start of the reset-to-maskrom wait: a
-	// LOADER start sends DEVICE_RESET(subcode 3) and waits for the bare
-	// BootROM device before Download Boot.
-	EventTagMaskromWait = "maskrom-wait"
-	// EventTagMaskromDone marks the bare MASKROM device being back; the page
-	// clears the prompt (Download Boot follows and re-enumerates again).
-	EventTagMaskromDone = "maskrom-done"
 )
 
 // Event is one human-readable log line.

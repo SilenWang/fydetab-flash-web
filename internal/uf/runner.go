@@ -41,14 +41,6 @@ type Connector interface {
 	Close() error
 }
 
-// ModeConnector is optionally implemented by connectors that can wait for a
-// specific device mode. The runner uses it after a LOADER start resets the
-// board to MASKROM, and when waiting for the LOADER to come back after
-// Download Boot. Connectors that do not implement it are polled with Open.
-type ModeConnector interface {
-	OpenMode(ctx context.Context, want rockusb.MediaMode) (rockusb.Transport, rockusb.Link, error)
-}
-
 // Source supplies image payload bytes at absolute file offsets. An *os.File
 // over update.img is the real implementation; tests use a bytes.Reader.
 type Source interface {
@@ -181,9 +173,6 @@ type DeviceReport struct {
 	Flash          rockusb.FlashInfo `json:"flash"`
 	FlashKnown     bool              `json:"flashKnown"`
 	ReenumAttempts int               `json:"reenumAttempts,omitempty"`
-	// ResetToMaskromAttempts counts the polls that found the bare MASKROM
-	// device after a LOADER start sent DEVICE_RESET(subcode 3).
-	ResetToMaskromAttempts int `json:"resetToMaskromAttempts,omitempty"`
 }
 
 // LoaderReport is the identity of the loader a Download Boot would send, so a
@@ -427,8 +416,8 @@ func (r *runner) connect(ctx context.Context) error {
 	r.event(PhaseTest, "info", "", fmt.Sprintf("设备已连接：%s（VID 0x%04X, PID 0x%04X）", r.link.Mode, r.link.VendorID, r.link.ProductID))
 
 	var total int64
-	// A LOADER start is reset to MASKROM first and Download Boot still runs
-	// (from MASKROM), so the loader is always transferred.
+	// Download Boot runs for a LOADER start too (official upgrade_tool treats
+	// bcdUSB=0x0200 as the same path), so the loader is always transferred.
 	if r.plan.Loader != nil {
 		total += r.plan.Loader.Length
 	}
@@ -595,24 +584,17 @@ func (r *runner) bootIfNeeded(ctx context.Context) error {
 		return nil
 	}
 
-	// A running LOADER is a usbplug, not the BootROM. On real hardware
-	// (SIL-1445) 0x0471/0x0472 made the board reboot instead of
-	// re-enumerating as LOADER, which is exactly the failure this path used to
-	// produce: official upgrade_tool only sends RKU_DeviceRequest when its
-	// device type is RKUSB_MASKROM (CRKUsbComm::RKU_DeviceRequest returns
-	// ERR_DEVICE_NOT_SUPPORT otherwise), and CRKUpgrade::Run skips the
-	// DOWNLOADBOOT step unless (uiSupport=1 & emUsbType) == emUsbType.
-	// So from LOADER: reset to MASKROM first, then Download Boot there.
-	if r.link.Mode == rockusb.ModeLoader {
-		if err := r.resetToMaskrom(ctx); err != nil {
-			return err
-		}
-	}
-	if r.link.Mode != rockusb.ModeMaskrom {
-		return r.fail(PhaseBoot, "", rockusb.ErrDeviceNotSupport,
-			fmt.Sprintf("当前设备模式是 %s，无法执行 Download Boot", r.link.Mode),
-			"Download Boot 只能在裸 MASKROM（BootROM）下执行；请关机后按住主板 MASKROM/恢复键再上电。", nil)
-	}
+	// Official upgrade_tool classifies by bcdUSB bit 0 only (CRKScan::Wait:
+	// emUsbType = 1 + (bcdUSB & 1)); this board's Vol+ LOADER reports 0x0200
+	// too, so the official tool treats both entry modes as RKUSB_MASKROM and
+	// runs Download Boot first (upgrade_firmware removes DOWNLOADBOOT/
+	// WAITMASKROM steps for emUsbType==1 and calls CRKAndroidDevice::
+	// DownloadBoot directly, then CRKScan::Wait(..., RKUSB_MASKROM, 0, 0)).
+	// There is no DEVICE_RESET in that path: SIL-1469 showed subcode 3 just
+	// reboots the board into the normal system (ADB 2207:0006). Sending the
+	// image's own loader via Download Boot from LOADER is the official
+	// behaviour; skipping it left the stock loader in place and was the
+	// SIL-1389 field dropout.
 	r.event(PhaseBoot, "info", "", fmt.Sprintf("设备当前为 %s：先 Download Boot 加载镜像自带 loader", r.link.Mode))
 	r.beginPhase(PhaseBoot, "Download Boot")
 	loader := r.loader
@@ -652,7 +634,7 @@ func (r *runner) bootIfNeeded(ctx context.Context) error {
 	})
 	if dbErr != nil {
 		code := rockusb.CodeOf(dbErr)
-		hint := "Download Boot 失败：确认设备是裸 MASKROM（不是运行中的 LOADER）、loader 与芯片匹配，然后重新进一次 MASKROM 再试。"
+		hint := "Download Boot 失败：确认设备处于 MASKROM 或 LOADER（官方工具对两种 0x0200 模式都先做 Download Boot）、loader 与芯片匹配，然后重新进一次 maskrom 再试。"
 		if classified := rockusb.AsDBError(dbErr); classified != nil {
 			if classified.Hint() != "" {
 				hint = classified.Hint()
@@ -681,65 +663,10 @@ func (r *runner) bootIfNeeded(ctx context.Context) error {
 	}
 	r.endPhase("ok", fmt.Sprintf("%d 段 / %d 包 / %d 字节", report.Segments, report.Packets, report.Bytes))
 
-	// The maskrom transport is dead: the device re-enumerates as LOADER.
+	// The previous transport is dead: the device re-enumerates as LOADER,
+	// whether Download Boot started from MASKROM or from LOADER.
 	r.closeDevice()
 	return r.waitForLoader(ctx)
-}
-
-// openMode opens a device in a specific mode when the connector can select
-// one; older/test connectors are just polled with Open.
-func (r *runner) openMode(ctx context.Context, want rockusb.MediaMode) (rockusb.Transport, rockusb.Link, error) {
-	if mc, ok := r.conn.(ModeConnector); ok {
-		return mc.OpenMode(ctx, want)
-	}
-	return r.conn.Open(ctx)
-}
-
-// resetToMaskrom sends DEVICE_RESET with RST_RESETMASKROM_SUBCODE (3) to a
-// running LOADER and waits for the bare BootROM device to come back.
-//
-// 0x0471/0x0472 are BootROM vendor requests. Sending them to the LOADER
-// usbplug made a Fydetab Duo reboot instead of re-enumerating (SIL-1445), so
-// the runner never calls DownloadBoot on a LOADER. DEVICE_RESET is accepted by
-// both MASKROM and LOADER (CRKUsbComm::RKU_ResetDevice allows emUsbType 1 and
-// 2); subcode 3 is RST_RESETMASKROM_SUBCODE from RKComm.h.
-func (r *runner) resetToMaskrom(ctx context.Context) error {
-	r.beginPhase(PhaseBoot, "Reset to MASKROM")
-	r.event(PhaseBoot, "info", "",
-		"设备当前为 LOADER：不向运行中的 usbplug 发送 0x0471/0x0472（真机会直接重启而不是重枚举）；先发 DEVICE_RESET(subcode=3) 重启到 MASKROM，再由 MASKROM 做 Download Boot")
-	if err := r.dev.write.ResetWithSubcode(ctx, ResetSubcodeMaskrom); err != nil {
-		r.event(PhaseBoot, "warn", "",
-			fmt.Sprintf("DEVICE_RESET(subcode=3) 返回错误：%v；继续等待设备以 MASKROM 重新枚举", err))
-	}
-	r.closeDevice()
-	r.eventTagged(PhaseBoot, "info", "", EventTagMaskromWait,
-		"设备正在重启进入 MASKROM：请在页面提示中重新授权设备（裸 MASKROM 没有 USB-MSC / rockchip 名称字符串）")
-	deadline := r.opts.now().Add(r.opts.ReenumTimeout)
-	for attempt := 1; ; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return r.fail(PhaseBoot, "", ErrCancelled, "等待设备进入 MASKROM 时被取消", cancelHint(), err)
-		}
-		tr, link, err := r.openMode(ctx, rockusb.ModeMaskrom)
-		if err == nil {
-			if link.Mode == rockusb.ModeMaskrom {
-				r.link = link
-				r.dev = r.newDevice(tr, link)
-				r.rep.Device.Mode = link.Mode.String()
-				r.rep.Device.ResetToMaskromAttempts = attempt
-				r.eventTagged(PhaseBoot, "info", "", EventTagMaskromDone,
-					fmt.Sprintf("设备已进入 MASKROM（第 %d 次尝试）", attempt))
-				r.endPhase("ok", "已重置为 MASKROM")
-				return nil
-			}
-			_ = r.conn.Close()
-		}
-		if !r.opts.now().Before(deadline) {
-			return r.fail(PhaseBoot, "", rockusb.ErrDeviceNotSupport,
-				fmt.Sprintf("发送 DEVICE_RESET(subcode=3) 之后 %s 内没有看到 MASKROM 设备", r.opts.ReenumTimeout),
-				"请关机后按住主板 MASKROM/恢复键再上电，等页面识别到裸 MASKROM 设备；不要在 LOADER 下继续点刷写（会让平板重启）。", nil)
-		}
-		r.opts.sleep(r.opts.ReenumPoll)
-	}
 }
 
 // waitForLoader polls the connector until the device comes back in LOADER mode.
@@ -756,15 +683,19 @@ func (r *runner) waitForLoader(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return r.fail(PhaseBoot, "", ErrCancelled, "等待设备重新枚举时被取消", cancelHint(), err)
 		}
-		tr, link, err := r.openMode(ctx, rockusb.ModeLoader)
+		tr, link, err := r.conn.Open(ctx)
 		if err == nil {
-			if link.Mode == rockusb.ModeLoader {
+			// Official CRKScan::Wait asks for RKUSB_MASKROM, which by its
+			// bcdUSB-bit0 classification matches both a named LOADER (0x0200) and
+			// a nameless re-enumerated loader. Accept either flashable mode; ADB
+			// (2207:0006) is never returned by the connector.
+			if link.Mode == rockusb.ModeLoader || link.Mode == rockusb.ModeMaskrom {
 				r.link = link
 				r.dev = r.newDevice(tr, link)
 				r.rep.Device.Mode = link.Mode.String()
 				r.rep.Device.ReenumAttempts = attempt
 				r.eventTagged(PhaseBoot, "info", "", EventTagReenumDone,
-					fmt.Sprintf("设备已重新枚举为 LOADER（第 %d 次尝试）", attempt))
+					fmt.Sprintf("设备已重新枚举为 %s（第 %d 次尝试）", link.Mode, attempt))
 				return nil
 			}
 			_ = r.conn.Close()
@@ -774,8 +705,8 @@ func (r *runner) waitForLoader(ctx context.Context) error {
 		}
 		if !r.opts.now().Before(deadline) {
 			return r.fail(PhaseBoot, "", rockusb.ErrDeviceNotSupport,
-				fmt.Sprintf("Download Boot 之后 %s 内没有看到 LOADER 设备", r.opts.ReenumTimeout),
-				"浏览器会撤销按实例的 USB 授权：点“授权设备”重新选择，然后重新运行；已写完的 item 不会被重写。", nil)
+				fmt.Sprintf("Download Boot 之后 %s 内没有看到可刷写的 LOADER/MASKROM 设备", r.opts.ReenumTimeout),
+				"浏览器会撤销按实例的 USB 授权：点“授权设备”重新选择，然后重新运行；已写完的 item 不会被重写。如果设备列表里出现 Pid=0x0006、Mode=ADB，说明平板已经正常启动到系统（ADB），不是刷写模式：请彻底关机后重新进 LOADER 或按住主板 MASKROM/恢复键上电。", nil)
 		}
 		r.opts.sleep(r.opts.ReenumPoll)
 	}

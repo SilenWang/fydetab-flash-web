@@ -190,8 +190,11 @@ export function packBCDUSB(major = 0, minor = 0, subminor = 0) {
 // clear) and only its name strings tell it apart ("USB-MSC" / "rockchip"),
 // while the bare BootROM exposes none (SIL-1383). Same rule as
 // internal/rockusb.ModeFromDescriptor and web/app/devices.js.
-export function modeFromDescriptor(vendorId, bcdUSB, productName = '', serialNumber = '') {
+export function modeFromDescriptor(vendorId, bcdUSB, productName = '', serialNumber = '', productId = undefined) {
   if (vendorId !== ROCKCHIP_VENDOR_ID) return 'UNKNOWN';
+  // 2207:0006 is the normal system's ADB gadget (pre_start_adbd.sh), not a
+  // flash mode (SIL-1469).
+  if (productId === 0x0006) return 'ADB';
   if (bcdUSB & 1) return 'LOADER';
   if (String(productName ?? '').trim() !== '' || String(serialNumber ?? '').trim() !== '') return 'LOADER';
   return 'MASKROM';

@@ -16,6 +16,7 @@
 // (maskrom → LOADER keeps the serial, drops the authorisation) testable.
 
 export const ROCKCHIP_VENDOR_ID = 0x2207;
+export const ROCKCHIP_ADB_PRODUCT_ID = 0x0006;
 
 // preflight.js owns the `ld` mode normalisation (numeric media mode + label);
 // reusing it is what keeps a real Loader board from looking unknown here.
@@ -27,7 +28,12 @@ import { t as translate } from './i18n.js';
 // product or serial string still means LOADER, because the RK3588 LOADER
 // re-enumerates as bcdUSB 0x0200 with product "USB-MSC" / serial "rockchip"
 // while the bare BootROM exposes no name strings at all (SIL-1383).
-export function modeFromBcdUsb(bcdUSB, productName = '', serialNumber = '') {
+export function modeFromBcdUsb(bcdUSB, productName = '', serialNumber = '', productId = undefined) {
+  // 2207:0006 is the normal system's ADB gadget (pre_start_adbd.sh sets
+  // PID=0x0006 on this image), not a flashing mode. Official upgrade_tool
+  // rejects the PID as non-rockusb; calling it LOADER made the page wait on a
+  // device that will never accept rockusb CBWs (SIL-1469).
+  if (productId === ROCKCHIP_ADB_PRODUCT_ID) return 'ADB';
   if (typeof bcdUSB !== 'number' || !Number.isFinite(bcdUSB)) return 'UNKNOWN';
   if ((bcdUSB & 1) === 1) return 'LOADER';
   if (String(productName ?? '').trim() !== '' || String(serialNumber ?? '').trim() !== '') return 'LOADER';
@@ -37,6 +43,7 @@ export function modeFromBcdUsb(bcdUSB, productName = '', serialNumber = '') {
 export function modeLabel(mode) {
   if (mode === 'LOADER') return 'Loader';
   if (mode === 'MASKROM') return 'Maskrom';
+  if (mode === 'ADB') return 'ADB';
   return 'Unknown';
 }
 
@@ -63,7 +70,7 @@ export function describeUsbDevice(device, index = 0) {
       ? ((device.usbVersionMajor << 8) | ((device.usbVersionMinor ?? 0) << 4) | (device.usbVersionSubminor ?? 0)) >>> 0
       : undefined;
   const version = typeof device?.bcdUSB === 'number' ? device.bcdUSB : packed;
-  const mode = modeFromBcdUsb(version, productName, serialNumber);
+  const mode = modeFromBcdUsb(version, productName, serialNumber, productId);
   return {
     key: `${hex4(vendorId)}:${hex4(productId)}:${serialNumber || 'noserial'}#${index}`,
     index,
@@ -75,8 +82,8 @@ export function describeUsbDevice(device, index = 0) {
     bcdUSB: typeof version === 'number' ? version : null,
     mode,
     modeLabel: modeLabel(mode),
-    // Both modes can be flashed: maskrom needs the image's loader first (db),
-    // LOADER is ready. "Unknown" is what cannot be written.
+    // Both flash modes can be written: both run Download Boot first (official
+    // path for bcdUSB 0x0200). ADB/unknown are never flash targets.
     flashable: mode === 'LOADER' || mode === 'MASKROM',
     needsDownloadBoot: mode === 'MASKROM',
     devNo: null,
@@ -156,7 +163,7 @@ export function mergeShellState(usbDevices = [], shellState = null) {
       bcdUSB: typeof shell.bcdUSB === 'number' ? shell.bcdUSB : null,
       mode,
       modeLabel: shell.modeLabel ?? modeLabel(mode),
-      flashable: true,
+      flashable: mode === 'LOADER' || mode === 'MASKROM',
       needsDownloadBoot: mode === 'MASKROM',
       devNo: shell.devNo ?? null,
       selected: shellState?.current != null && shell.devNo === shellState.current,
@@ -213,6 +220,6 @@ export function deviceSummaryLines(device, { formatBytes = () => '', t = transla
       boot: device.needsDownloadBoot ? t('devices.needsBoot') : '',
     }),
   ];
-  if (!device.flashable) lines.push(t('devices.unflashable'));
+  if (!device.flashable) lines.push(device.mode === 'ADB' ? t('devices.adbHint') : t('devices.unflashable'));
   return lines;
 }

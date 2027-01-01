@@ -138,6 +138,8 @@ func TestRawInfoInfoModeRule(t *testing.T) {
 		{"bit0 clear with product is LOADER", RawInfo{VendorID: 0x2207, USBVersionMajor: 2, ProductName: "USB-MSC"}, rockusb.ModeLoader},
 		{"bit0 clear with serial is LOADER", RawInfo{VendorID: 0x2207, USBVersionMajor: 2, SerialNumber: "rockchip"}, rockusb.ModeLoader},
 		{"blank names stay MASKROM", RawInfo{VendorID: 0x2207, USBVersionMajor: 2, ProductName: " ", SerialNumber: "\t"}, rockusb.ModeMaskrom},
+		{"2207:0006 ADB gadget stays ADB", RawInfo{VendorID: 0x2207, ProductID: 0x0006, USBVersionMajor: 2, ProductName: "rk3xxx", SerialNumber: "16EM84955F"}, rockusb.ModeADB},
+		{"2207:350b loader with names is LOADER", RawInfo{VendorID: 0x2207, ProductID: 0x350b, USBVersionMajor: 2, ProductName: "USB-MSC", SerialNumber: "rockchip"}, rockusb.ModeLoader},
 		{"foreign vendor stays UNKNOWN", RawInfo{VendorID: 0x1234, USBVersionMajor: 2, ProductName: "USB-MSC"}, rockusb.ModeUnknown},
 	}
 	for _, tc := range cases {

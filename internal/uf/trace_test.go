@@ -104,24 +104,13 @@ func TestLoadTraceRejectsBadInput(t *testing.T) {
 	}
 }
 
-// resetSessionFrames is the single DEVICE_RESET exchange a LOADER answers
-// before it reboots into MASKROM (subcode 3).
-func resetSessionFrames() []Frame {
-	return []Frame{
-		{Kind: FrameCBW, Op: intPtr(int(OpDeviceReset))},
-		{Kind: FrameCSW},
-	}
-}
-
-func TestReplayLoaderStartResetsToMaskromThenDownloadsBootThenWrites(t *testing.T) {
+func TestReplayLoaderStartSendsDownloadBootThenWrites(t *testing.T) {
 	layout := newTestLayout(t)
 	plan := layout.plan(t)
-	// A LOADER start is: DEVICE_RESET(subcode 3) on the running loader, then
-	// Download Boot on the bare MASKROM, then the re-enumerated LOADER session
-	// that does the writes. No 0x0471/0x0472 goes to the first session.
+	// A LOADER start is now a control-transfer session (0x0471/0x0472) followed
+	// by the re-enumerated LOADER session that does the writes.
 	sessions := []ReplaySession{
-		{Mode: rockusb.ModeLoader, Frames: resetSessionFrames()},
-		{Mode: rockusb.ModeMaskrom, Frames: maskromBootFrames(t, layout.loader)},
+		{Mode: rockusb.ModeLoader, Frames: maskromBootFrames(t, layout.loader)},
 		{Mode: rockusb.ModeLoader, Frames: loaderSessionFrames(t, plan, nil)},
 	}
 	conn := NewReplayConnector(sessions...)
@@ -134,21 +123,17 @@ func TestReplayLoaderStartResetsToMaskromThenDownloadsBootThenWrites(t *testing.
 		t.Fatalf("report = %+v", rep)
 	}
 	transports := conn.Transports()
-	if len(transports) != 3 {
-		t.Fatalf("transports = %d, want reset, boot and loader sessions", len(transports))
+	if len(transports) != 2 {
+		t.Fatalf("transports = %d, want a boot session and a loader session", len(transports))
 	}
-	resetSeen := transports[0].Seen()
-	if len(resetSeen) == 0 || resetSeen[0].Kind != FrameCBW || resetSeen[0].Op == nil || Op(*resetSeen[0].Op) != OpDeviceReset {
-		t.Fatalf("first session frames = %+v, want DEVICE_RESET CBW", resetSeen)
-	}
-	bootSeen := transports[1].Seen()
+	bootSeen := transports[0].Seen()
 	if len(bootSeen) == 0 {
-		t.Fatal("no frames were replayed from the MASKROM boot session")
+		t.Fatal("no frames were replayed from the LOADER boot session")
 	}
 	var saw471, saw472 bool
 	for _, f := range bootSeen {
 		if f.Kind != FrameControlOut || f.Request == nil {
-			t.Fatalf("maskrom boot frame = %+v, want control-out", f)
+			t.Fatalf("first session frame = %+v, want control-out", f)
 		}
 		switch *f.Request {
 		case int(rockusb.RequestIndex471):
@@ -168,9 +153,8 @@ func TestReplayLoaderStartResetsToMaskromThenDownloadsBootThenWrites(t *testing.
 			t.Fatalf("session %d replay error: %v", i, err)
 		}
 	}
-	if rep.Device.ResetToMaskromAttempts != 1 || rep.Device.ReenumAttempts != 1 {
-		t.Fatalf("attempts = reset:%d reenum:%d, want 1 and 1",
-			rep.Device.ResetToMaskromAttempts, rep.Device.ReenumAttempts)
+	if rep.Device.ReenumAttempts != 1 {
+		t.Fatalf("re-enumeration attempts = %d, want 1", rep.Device.ReenumAttempts)
 	}
 	if rep.BytesWritten != plan.GPTStageBytes()+layout.bootBytes+layout.stateBytes {
 		t.Fatalf("bytes written = %d", rep.BytesWritten)

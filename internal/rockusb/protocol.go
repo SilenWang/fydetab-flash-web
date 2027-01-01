@@ -36,6 +36,17 @@ const (
 // RockchipVendorID owns every VID/PID the probe asks for.
 const RockchipVendorID = 0x2207
 
+// RockchipADBProductID is the USB product ID of the FydeOS ADB gadget, not a
+// flashing mode. The image's own /usr/share/cros/init/pre_start_adbd.sh writes
+// idVendor=0x2207 and PID=0x0006 (bcdUSB=0x0200, manufacturer "rockchip",
+// product "rk3xxx", serial = CPU serial). When the tablet is running the normal
+// system, ADB enumerates as 2207:0006; official upgrade_tool rejects that PID
+// (CRKScan::IsRockusbDevice only accepts VID 0x2207 when the PID high byte is
+// non-zero, and its hardcoded table has no 0x0006), so it is never a flash
+// target. Calling it LOADER made the page wait for a device that would never
+// accept rockusb CBWs (SIL-1469).
+const RockchipADBProductID = 0x0006
+
 // CSW status byte values.
 const (
 	StatusPassed byte = 0x00
@@ -437,6 +448,7 @@ const (
 	ModeUnknown MediaMode = iota
 	ModeMaskrom
 	ModeLoader
+	ModeADB
 )
 
 func (m MediaMode) String() string {
@@ -445,12 +457,14 @@ func (m MediaMode) String() string {
 		return "MASKROM"
 	case ModeLoader:
 		return "LOADER"
+	case ModeADB:
+		return "ADB"
 	default:
 		return "UNKNOWN"
 	}
 }
 
-// ModeFromDescriptor decides MASKROM vs LOADER from the USB descriptor.
+// ModeFromDescriptor decides MASKROM vs LOADER vs ADB from the USB descriptor.
 //
 // rkdeveloptool's rule (RKScan.cpp) only looks at bit 0 of bcdUSB for VID
 // 0x2207: clear in MASKROM, set in LOADER. Real RK3588 hardware (SIL-1383)
@@ -459,14 +473,18 @@ func (m MediaMode) String() string {
 // away (product "USB-MSC", serial "rockchip"), while the bare BootROM exposes
 // no product or serial string at all. So:
 //
+//   - PID 0x0006 → ADB (the normal OS's adbd gadget, never a flash target);
 //   - bit 0 set → LOADER;
 //   - bit 0 clear and a non-empty productName or serialNumber → LOADER;
 //   - bit 0 clear and both strings empty → MASKROM.
 //
 // bcdUSB must be the packed value (major<<8 | minor<<4 | subminor).
-func ModeFromDescriptor(vendorID uint16, bcdUSB uint32, productName, serialNumber string) MediaMode {
+func ModeFromDescriptor(vendorID, productID uint16, bcdUSB uint32, productName, serialNumber string) MediaMode {
 	if vendorID != RockchipVendorID {
 		return ModeUnknown
+	}
+	if productID == RockchipADBProductID {
+		return ModeADB
 	}
 	if bcdUSB&0x0001 != 0 {
 		return ModeLoader

@@ -249,9 +249,7 @@ test('the page lists granted devices on load and prompts re-auth when db re-enum
   // disconnect cause: show the prompt on reenum-wait, clear it on reenum-done.
   assert.match(app, /if \(payload\.tag === 'reenum-wait'\)[\s\S]*?markReconnect\('db'\)/);
   assert.match(app, /payload\.tag === 'reenum-done'[\s\S]*?clearReconnect\('db-complete'\)/);
-  assert.match(app, /payload\.tag === 'maskrom-wait'[\s\S]*?markReconnect\('maskrom'\)/, 'a LOADER reset to MASKROM shows its own prompt');
-  assert.match(app, /payload\.tag === 'maskrom-done'[\s\S]*?clearReconnect\('maskrom-complete'\)/, 'the MASKROM prompt clears when the bare MASKROM is back');
-  assert.match(app, /state\.reconnect\.waitingLoader[\s\S]*?'db'[\s\S]*?'error'/, 'a disconnect during the wait keeps the mode-switch cause');
+  assert.match(app, /state\.reconnect\.waitingLoader \? 'db' : 'error'/, 'a disconnect during the wait keeps the db cause');
   assert.match(app, /state\.ufRunning && state\.reconnect\.waitingLoader/, 'a connect during the wait must not clear the prompt');
 });
 

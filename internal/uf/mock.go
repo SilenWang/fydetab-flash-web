@@ -345,16 +345,6 @@ func NewReplayConnector(sessions ...ReplaySession) *ReplayConnector {
 
 // Open returns the next recorded device.
 func (c *ReplayConnector) Open(ctx context.Context) (rockusb.Transport, rockusb.Link, error) {
-	return c.open(ctx, rockusb.ModeUnknown)
-}
-
-// OpenMode returns the next recorded device only when its session mode matches
-// want, so the reset-to-maskrom and post-Download-Boot waits can be replayed.
-func (c *ReplayConnector) OpenMode(ctx context.Context, want rockusb.MediaMode) (rockusb.Transport, rockusb.Link, error) {
-	return c.open(ctx, want)
-}
-
-func (c *ReplayConnector) open(ctx context.Context, want rockusb.MediaMode) (rockusb.Transport, rockusb.Link, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, rockusb.Link{}, err
 	}
@@ -364,9 +354,6 @@ func (c *ReplayConnector) open(ctx context.Context, want rockusb.MediaMode) (roc
 		return nil, rockusb.Link{}, fmt.Errorf("replay: no device session left after %d open(s)", c.next)
 	}
 	s := c.sessions[c.next]
-	if want != rockusb.ModeUnknown && s.Mode != want {
-		return nil, rockusb.Link{}, fmt.Errorf("replay: next session is %s, want %s", s.Mode, want)
-	}
 	c.next++
 	t := NewReplayTransport(s.Frames)
 	c.opened = append(c.opened, t)
@@ -480,7 +467,6 @@ type simFlash struct {
 
 type simCommand struct {
 	op      Op
-	subCode byte
 	lba     uint32
 	sectors int
 	dataLen int
@@ -501,15 +487,11 @@ type Simulator struct {
 	lastTag  uint32
 	booted   bool
 	reset    bool
-	// resetSubcode is the CBWCB subcode of the last DEVICE_RESET; 3
-	// (RST_RESETMASKROM_SUBCODE) makes this LOADER instance reboot into
-	// MASKROM for the next Open.
-	resetSubcode byte
-	faults       []SimFault
-	writes       []SimWrite
-	erases       []SimErase
-	controls     []SimControl
-	failures     []string
+	faults   []SimFault
+	writes   []SimWrite
+	erases   []SimErase
+	controls []SimControl
+	failures []string
 }
 
 func newSimulator(cfg SimConfig, mode rockusb.MediaMode, fl *simFlash) *Simulator {
@@ -563,21 +545,6 @@ func (s *Simulator) ResetSent() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reset
-}
-
-// ResetSubcode is the subcode of the last DEVICE_RESET.
-func (s *Simulator) ResetSubcode() byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.resetSubcode
-}
-
-// ResetToMaskrom reports whether the last DEVICE_RESET asked for MASKROM
-// (RST_RESETMASKROM_SUBCODE = 3).
-func (s *Simulator) ResetToMaskrom() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.reset && s.resetSubcode == ResetSubcodeMaskrom
 }
 
 // Writes, Erases, Controls and Failures are the recorded device activity.
@@ -649,11 +616,10 @@ func (s *Simulator) BulkOut(endpoint uint8, data []byte) (int, error) {
 			return 0, errStalled
 		}
 		op := Op(data[15])
-		subCode := data[16]
 		lba := binary.BigEndian.Uint32(data[17:21])
 		sectors := int(binary.BigEndian.Uint16(data[22:24]))
 		s.lastTag = binary.LittleEndian.Uint32(data[4:8])
-		s.pending = &simCommand{op: op, subCode: subCode, lba: lba, sectors: sectors,
+		s.pending = &simCommand{op: op, lba: lba, sectors: sectors,
 			dataLen: int(binary.LittleEndian.Uint32(data[8:12])), tag: s.lastTag}
 
 		switch op {
@@ -733,7 +699,6 @@ func (s *Simulator) BulkIn(endpoint uint8, length int) ([]byte, error) {
 	}
 	if op == OpDeviceReset {
 		s.reset = true
-		s.resetSubcode = s.pending.subCode
 	}
 	s.pending = nil
 	return csw, nil
@@ -859,15 +824,13 @@ func padTo(b []byte, length int) []byte {
 // SimConnector hands out one simulator at a time and shares the flash between
 // the maskrom and loader instances of the same board.
 type SimConnector struct {
-	mu      sync.Mutex
-	cfg     SimConfig
-	flash   *simFlash
-	opened  int
-	first   *Simulator
-	maskrom *Simulator
-	loader  *Simulator
-	sims    []*Simulator
-	closes  int
+	mu     sync.Mutex
+	cfg    SimConfig
+	flash  *simFlash
+	opened int
+	first  *Simulator
+	sims   []*Simulator
+	closes int
 }
 
 // NewSimConnector builds a simulator for a whole run.
@@ -879,84 +842,34 @@ func NewSimConnector(cfg SimConfig) *SimConnector {
 	return &SimConnector{cfg: cfg, flash: &simFlash{data: make([]byte, int(sectors)*SectorSize)}}
 }
 
-// nextModeLocked reports the mode the next instance would have without
-// creating it:
-//
-//   - the first instance is cfg.Mode (LOADER by default);
-//   - a LOADER that received DEVICE_RESET(subcode 3) is followed by the bare
-//     MASKROM instance (the BootROM device);
-//   - MASKROM comes back as LOADER once Download Boot accepted the loader;
-//   - otherwise a LOADER only returns after the previous instance booted.
-func (c *SimConnector) nextModeLocked() (rockusb.MediaMode, bool) {
-	if c.opened == 0 {
-		mode := c.cfg.Mode
-		if mode == rockusb.ModeUnknown {
-			mode = rockusb.ModeLoader
-		}
-		return mode, true
-	}
-	if c.first == nil {
-		return 0, false
-	}
-	if c.first.Mode() == rockusb.ModeLoader && c.first.ResetToMaskrom() && c.maskrom == nil {
-		return rockusb.ModeMaskrom, true
-	}
-	if c.first.Mode() == rockusb.ModeMaskrom {
-		if !c.first.Booted() {
-			return 0, false
-		}
-		return rockusb.ModeLoader, true
-	}
-	if c.maskrom != nil {
-		if !c.maskrom.Booted() {
-			return 0, false
-		}
-		return rockusb.ModeLoader, true
-	}
-	if c.first.Booted() {
-		return rockusb.ModeLoader, true
-	}
-	return 0, false
-}
-
-// Open returns the next instance regardless of mode: MASKROM first when
-// configured, the bare MASKROM after a reset-to-maskrom, then the LOADER that
-// does the writes. While the previous instance has not finished booting it
-// fails, which is what a device that has not re-enumerated looks like.
+// Open returns the maskrom instance first (when configured), then LOADER
+// instances. While the maskrom instance has not accepted Download Boot data,
+// Open fails, which is what a device that has not re-enumerated looks like.
 func (c *SimConnector) Open(ctx context.Context) (rockusb.Transport, rockusb.Link, error) {
-	return c.open(ctx, rockusb.ModeUnknown)
-}
-
-// OpenMode opens only when the next instance is in the requested mode, so the
-// runner can tell the reset-to-maskrom wait apart from the post-Download-Boot
-// LOADER wait.
-func (c *SimConnector) OpenMode(ctx context.Context, want rockusb.MediaMode) (rockusb.Transport, rockusb.Link, error) {
-	return c.open(ctx, want)
-}
-
-func (c *SimConnector) open(ctx context.Context, want rockusb.MediaMode) (rockusb.Transport, rockusb.Link, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, rockusb.Link{}, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	mode, ok := c.nextModeLocked()
-	if !ok {
+	mode := c.cfg.Mode
+	if mode == rockusb.ModeUnknown {
+		mode = rockusb.ModeLoader
+	}
+	if c.opened == 0 {
+		sim := newSimulator(c.cfg, mode, c.flash)
+		c.first = sim
+		c.sims = append(c.sims, sim)
+		c.opened++
+		return sim, sim.link, nil
+	}
+	if c.first == nil || !c.first.Booted() {
+		// After Download Boot the old transport is gone; only the re-enumerated
+		// LOADER instance is available. This applies to a LOADER start too:
+		// a run that skips Download Boot must not silently keep writing.
 		return nil, rockusb.Link{}, fmt.Errorf("sim: device has not re-enumerated yet")
 	}
-	if want != rockusb.ModeUnknown && mode != want {
-		return nil, rockusb.Link{}, fmt.Errorf("sim: next device is %s, want %s", mode, want)
-	}
-	sim := newSimulator(c.cfg, mode, c.flash)
-	switch {
-	case c.first == nil:
-		c.first = sim
-	case mode == rockusb.ModeMaskrom:
-		c.maskrom = sim
-	default:
-		c.loader = sim
-	}
+	sim := newSimulator(c.cfg, rockusb.ModeLoader, c.flash)
 	c.sims = append(c.sims, sim)
 	c.opened++
 	return sim, sim.link, nil

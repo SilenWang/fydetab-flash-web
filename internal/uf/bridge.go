@@ -46,8 +46,11 @@ type BridgeConnector struct {
 //
 // With MaskromFirst the first call prefers MASKROM, but falls back to LOADER:
 // SIL-515 started with the board already in Loader, and an Open that only looked
-// for Maskrom failed before the runner ever reached bootIfNeeded — which made
-// the "already in Loader, skip Download Boot" path unreachable.
+// for Maskrom failed before the runner ever reached bootIfNeeded. The same
+// fallback runs after Download Boot, because official CRKScan::Wait accepts any
+// Rockchip device whose bcdUSB bit 0 is clear (our name-string rule normally
+// calls the re-enumerated loader LOADER, but a nameless instance is valid too).
+// ADB (2207:0006) is never offered as a fallback: it is not a flashing mode.
 func (c *BridgeConnector) Open(ctx context.Context) (rockusb.Transport, rockusb.Link, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, rockusb.Link{}, err
@@ -76,52 +79,21 @@ func (c *BridgeConnector) Open(ctx context.Context) (rockusb.Transport, rockusb.
 	c.record(listed, nil)
 
 	target, ok := c.pick(listed, want)
-	if !ok && c.MaskromFirst && first && want == rockusb.ModeMaskrom {
-		// The board may already be in LOADER (the normal starting point for a
-		// reflash). Prefer Maskrom when present, but do not refuse to open a
-		// Loader-only board.
-		target, ok = c.pick(listed, rockusb.ModeLoader)
+	if !ok {
+		// Both starting points and the post-download loader are valid flash
+		// targets; only ADB/unknown modes are excluded by pick.
+		alt := rockusb.ModeLoader
+		if want == rockusb.ModeLoader {
+			alt = rockusb.ModeMaskrom
+		}
+		target, ok = c.pick(listed, alt)
 	}
 	if !ok {
-		err := fmt.Errorf("没有处于 %s 的 Rockchip 设备（已看到：%s）", want, describeModes(listed))
+		err := fmt.Errorf("没有处于 %s 的 Rockchip 设备（已看到：%s）%s", want, describeModes(listed), adbHint(listed))
 		c.record(listed, err)
 		return nil, rockusb.Link{}, err
 	}
-	return c.openSelected(ctx, target, listed)
-}
 
-// OpenMode opens a device in exactly the requested mode. The runner uses it
-// for the LOADER -> MASKROM reset and for waiting for the LOADER after
-// Download Boot, where Open's "first MASKROM, then LOADER" heuristic would
-// select the wrong instance.
-func (c *BridgeConnector) OpenMode(ctx context.Context, want rockusb.MediaMode) (rockusb.Transport, rockusb.Link, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, rockusb.Link{}, err
-	}
-	if c.Bridge == nil {
-		return nil, rockusb.Link{}, fmt.Errorf("uf: no device bridge bound")
-	}
-	raw, err := c.Bridge.List()
-	if err != nil {
-		c.record(nil, err)
-		return nil, rockusb.Link{}, fmt.Errorf("列出设备失败: %w", err)
-	}
-	listed := make([]deviceapi.Info, 0, len(raw))
-	for i, item := range raw {
-		listed = append(listed, item.Info(i+1))
-	}
-	c.record(listed, nil)
-
-	target, ok := c.pick(listed, want)
-	if !ok {
-		err := fmt.Errorf("没有处于 %s 的 Rockchip 设备（已看到：%s）", want, describeModes(listed))
-		c.record(listed, err)
-		return nil, rockusb.Link{}, err
-	}
-	return c.openSelected(ctx, target, listed)
-}
-
-func (c *BridgeConnector) openSelected(ctx context.Context, target deviceapi.Info, listed []deviceapi.Info) (rockusb.Transport, rockusb.Link, error) {
 	tr, err := c.Bridge.Open(target.DevNo, target.Handle)
 	if err != nil {
 		c.record(listed, err)
@@ -202,6 +174,17 @@ func linkOf(info deviceapi.Info) rockusb.Link {
 		ProductID:       info.ProductID,
 		Mode:            info.Mode,
 	}
+}
+
+// adbHint explains the most confusing non-flash device the page can list: the
+// normal system's ADB gadget (2207:0006). It is not MASKROM and not LOADER.
+func adbHint(listed []deviceapi.Info) string {
+	for _, d := range listed {
+		if d.Mode == rockusb.ModeADB {
+			return "；2207:0006 是系统启动后的 ADB 接口（Mode=ADB），不是刷写模式：请彻底关机后重新进 LOADER 或 MASKROM"
+		}
+	}
+	return ""
 }
 
 func describeModes(listed []deviceapi.Info) string {
