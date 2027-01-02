@@ -13,7 +13,7 @@
   - 第一次 P9 dump 后，diag 的 `uboot-0x40`（LBA 64）读出 `af52bc92...`（payload 数据），已不是 `RKNS`。
   - 用户刷 P15 镜像时报 `ERR_DEVICE_NOT_SUPPORT（-10） / LBA 64 有非 IDB 字节（magic b709b81d）`，
     就是 `internal/uf/runner.go:1172` 的 `IDBTypeUnknown && !RewriteIDB` 分支。
-- 与 PR #35（P14 自动重连/续写）无关；回退 PR 单独处理（用户明确要求）。
+- 与 PR #35（P14 自动重连/续写）无关：失败点在 IDB 检查、早于任何 `WRITE_LBA`，且 P9 dump 覆盖 IDB（1 月 1 日 17:37）早于 #35 合并（18:03）。**PR #35 保留、不回退**（用户 2027-01-02 07:2x 更新；leader 判定）；回退 PR #36 已关闭、不合并，本次只处理镜像问题与 PR #37。
 
 ## 2. 保留区（为什么是 LBA 64..639）
 
