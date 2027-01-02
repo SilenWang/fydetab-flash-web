@@ -83,18 +83,22 @@ P9 在页面上、紧挨着 P8 增加两个只读入口：
 5. 在刷了 **P9 调试镜像** 的平板上点 **读取低 LBA 转储**（LBA/扇区留空 = 自动扫描）；
 6. 浏览器保存 `thoriumos-lbdump.tar.gz`，回传即可。
 
-> **首轮可能只有小文件**：初步落点（LBA 34..63）只有 15,360 字节，payload 上限 14,848 字节，体积大的
-> `logs/chrome/chrome` 会被优先级丢弃，首轮通常只拿到 `logs/ui/ui.LATEST`、`logs/system/messages`、
-> `logs/system/status.txt`（丢弃清单在包内 `LBDUMP-INFO.txt`）。这是预期行为，不代表 P9 无效：先用
-> `thoriumos-diag.json` 确认真机 GPT 窗口内更大的空闲区间/定稿落点，再取一次。
-
 只读是结构性的：页面只发 `READ_LBA` 与只读信息命令，不写 eMMC、不碰 GitHub Pages（只本地 `pixi run dev`）、
 不上传任何数据。
 
-转储落点目前是**初步值**：P7b 镜像 GPT 在 32 MiB 窗口内唯一的空闲区间只有 LBA 34..63（15360 字节），很小。
-P9 采集器会在开机时按**设备自己的 GPT** 重新推导（窗口内最大的未分配区间，LBA 0..33 永不作为候选），
-镜像内 `/etc/thoriumos-lbdump.conf` 也支持在真机 GPT dump 确认后写死 `LBDUMP_LBA`/`LBDUMP_SECTORS`。
-「最终落点待用户真机 GPT dump 确认后定稿」。细节与离线审计命令见
+**转储永不覆盖 BootROM IDB（LBA 64）**：真机 GPT 窗口内最大空闲区是 LBA 34..16383，但 New IDB（`RKNS`）
+在 LBA 64（不在 GPT 里）。P9/P15 从 LBA 34 写 dump，把 LBA 64 覆盖了，下一次刷写就报
+`LBA 64 有非 IDB 字节（magic ...）`（SIL-1749）。P16 起采集器与 `lbdump.Write` 保留 **LBA 64..639**
+（288 KiB），落点改为 **LBA 640..16383**（15,744 扇区 = 8,060,928 B）；P7b 镜像形状仍用 LBA 34..63。
+P15 的 crash 日志（估算约 6 MB）仍装得下，`crash/` 优先级高于 live-log 快照。
+
+### 恢复被覆盖的 IDB（方案A）
+
+刷写卡在 LBA 64 时，页面提供 **恢复设备 IDB**：把镜像 LBA 64 的 RKNS 原始块
+（`web/app/idb-rkns-lba64.bin`，528 扇区 = 270,336 B，sha256
+`f6e27997c482e5e4831869fe86f40fae0263c1c80d06b78324e835c9ee9b39f2`，P5/P7/P9/P15 镜像一致）写回设备并
+读回校验。只写 LBA 64..591：不做 Download Boot、不写 GPT/分区、不复位，也不用字节模型重建（避免 SIL-515
+的 rk28 覆盖 RKNS）。设备需在 LOADER。详见 [docs/p16-idb-recovery.md](docs/p16-idb-recovery.md) 与
 [usage-web.md](docs/usage-web.md#loader-读窗口诊断与低-lba-转储p9只读)。
 
 ## 文档

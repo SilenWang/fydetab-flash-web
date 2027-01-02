@@ -66,6 +66,11 @@ func main() {
 		os.Exit(1)
 	}
 	report["gpt"] = gptDump
+	resFirst, resLast := lbdump.BootloaderReservedRange()
+	report["bootloaderReserved"] = map[string]any{
+		"firstLba": resFirst, "lastLba": resLast, "sectors": resLast - resFirst + 1,
+		"reason": "BootROM New IDB (RKNS) at LBA 64; reserved so the low-LBA dump never overwrites it (SIL-1749)",
+	}
 	if region, rerr := lbdump.SelectRegion(gptDump, lbdump.RegionOptions{}); rerr == nil {
 		report["suggestedRegion"] = region
 	} else {

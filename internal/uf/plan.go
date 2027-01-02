@@ -201,6 +201,19 @@ func (p *Plan) Validate() error {
 	return nil
 }
 
+// IDBRepairPlan is the minimal plan for recovery plan A (SIL-1749): write the
+// exact RKNS block the image carries at LBA 64 back to the device, verify it
+// by read-back, and stop. It carries no partitions, no items and no reset, so
+// the only flash sector it can touch is LBA 64.
+func IDBRepairPlan(raw []byte) *Plan {
+	return &Plan{
+		Image:    "idb-repair",
+		IDB:      IDBPlan{LBASector: IDBDefaultLBA, Bytes: int64(len(raw)), Rewrite: true},
+		Loader:   &LoaderPlan{Source: "idb-raw", Name: "idb-rkns-lba64.bin", Length: int64(len(raw)), NonImage: true},
+		DiskKnown: false,
+	}
+}
+
 // Item looks an item up by name.
 func (p *Plan) Item(name string) (Item, bool) {
 	for _, it := range p.Items {

@@ -445,6 +445,9 @@ func (r *runner) run(ctx context.Context) error {
 	if err := r.gptStage(ctx); err != nil {
 		return err
 	}
+	if r.opts.IDBOnly {
+		return nil
+	}
 	if err := r.writeItems(ctx); err != nil {
 		return err
 	}
@@ -554,6 +557,11 @@ func (r *runner) closeDevice() {
 // and then rejected at index 0, which looks exactly like a cable/port fault —
 // that confusion is what this check exists to remove.
 func (r *runner) checkLoaderPlan() error {
+	if r.opts.IDBOnly && len(r.opts.IDBRaw) > 0 {
+		// Recovery plan A writes the image's raw LBA-64 block; there is no
+		// loader to parse or Download Boot with.
+		return nil
+	}
 	lp := r.plan.Loader
 	if lp == nil {
 		return nil
@@ -635,6 +643,17 @@ func shortSHA(s string) string {
 }
 
 func (r *runner) bootIfNeeded(ctx context.Context) error {
+	if r.opts.IDBOnly {
+		if r.link.Mode == rockusb.ModeMaskrom {
+			return r.fail(PhaseBoot, "", rockusb.ErrDeviceNotSupport,
+				"恢复 IDB 只能在 LOADER 模式进行（当前设备是 MASKROM）",
+				"关机后按住 Vol+ 再点一下电源进入 LOADER，重新连接并授权设备后再点“恢复 IDB”。", nil)
+		}
+		r.rep.Notes = append(r.rep.Notes, "IDB-only 模式：设备已在 LOADER，跳过 Download Boot，只写 LBA 64 的 IDB")
+		r.beginPhase(PhaseBoot, "LOADER direct write (IDB-only)")
+		r.endPhase("ok", "IDB-only：不发送 Download Boot")
+		return nil
+	}
 	if r.plan.Loader == nil {
 		if r.link.Mode == rockusb.ModeMaskrom {
 			return r.fail(PhaseBoot, "", rockusb.ErrDeviceNotSupport,
@@ -1089,6 +1108,14 @@ func (r *runner) gptStage(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if r.opts.IDBOnly {
+		note := "IDB 保留（未覆盖）"
+		if idbBytes > 0 {
+			note = fmt.Sprintf("IDB %d B", idbBytes)
+		}
+		r.endPhase("ok", note+"，读回校验通过；IDB-only：跳过 GPT、parameter、分区写入与复位")
+		return nil
+	}
 	gptBytes, err := r.writeGPT(ctx)
 	if err != nil {
 		return err
@@ -1120,15 +1147,24 @@ func (r *runner) writeIDB(ctx context.Context) (int64, error) {
 	if r.plan.IDB.Bytes == 0 {
 		return 0, nil
 	}
-	if r.plan.Loader == nil {
-		return 0, r.fail(PhaseIDB, "", rockusb.ErrFailed, "计划有 IDB 阶段但缺少 loader 位置", "", nil)
-	}
-	if r.loader == nil {
-		loader, err := r.readAt(r.plan.Loader.FileOffset, r.plan.Loader.Length)
-		if err != nil {
-			return 0, r.fail(PhaseIDB, "", rockusb.ErrFailed, fmt.Sprintf("读取 loader 失败: %v", err), "确认镜像文件完整可读。", err)
+	rawIDB := len(r.opts.IDBRaw) > 0
+	if rawIDB {
+		if len(r.opts.IDBRaw)%IDBBlockSize != 0 {
+			return 0, r.fail(PhaseIDB, "", ErrSignature,
+				fmt.Sprintf("原始 IDB 长度 %d 不是 %d 的整数倍", len(r.opts.IDBRaw), IDBBlockSize),
+				"确认 idb-rkns-lba64.bin 是镜像 LBA 64 起的完整扇区块。", nil)
 		}
-		r.loader = loader
+	} else {
+		if r.plan.Loader == nil {
+			return 0, r.fail(PhaseIDB, "", rockusb.ErrFailed, "计划有 IDB 阶段但缺少 loader 位置", "", nil)
+		}
+		if r.loader == nil {
+			loader, err := r.readAt(r.plan.Loader.FileOffset, r.plan.Loader.Length)
+			if err != nil {
+				return 0, r.fail(PhaseIDB, "", rockusb.ErrFailed, fmt.Sprintf("读取 loader 失败: %v", err), "确认镜像文件完整可读。", err)
+			}
+			r.loader = loader
+		}
 	}
 
 	lba := r.plan.IDB.LBASector
@@ -1161,6 +1197,25 @@ func (r *runner) writeIDB(ctx context.Context) (int64, error) {
 	model := r.opts.IDB
 	overwrite := r.opts.RewriteIDB
 	switch {
+	case rawIDB:
+		// Recovery plan A (SIL-1749): write the image's own RKNS block back
+		// to LBA 64. It never uses a byte model, so the SIL-515 failure (an
+		// rk28 block over a New IDB) cannot repeat. An already valid device
+		// IDB is still kept unless the caller explicitly asked to overwrite.
+		if info.Verified && !r.opts.RewriteIDB {
+			r.notes = append(r.notes, fmt.Sprintf(
+				"设备 LBA %d 已有有效 IDB（%s）：按默认策略不重写。", lba, info.Type))
+			r.event(PhaseIDB, "info", "", fmt.Sprintf(
+				"设备已有有效 IDB（%s）：保留，不覆盖", info.Type))
+			r.dropIDBBytes()
+			return 0, nil
+		}
+		if info.Type == IDBTypeUnknown && !r.opts.RewriteIDB {
+			return 0, r.fail(PhaseIDB, "", rockusb.ErrDeviceNotSupport,
+				fmt.Sprintf("LBA %d 有非 IDB 字节（magic %s），既不是 RKNS 也不是 RK28", lba, info.Magic),
+				"确需写回镜像 IDB 时需显式确认（恢复操作会先记录原字节）。", nil)
+		}
+		overwrite = true
 	case info.Verified && !r.opts.RewriteIDB:
 		// Default: keep what the device already has.
 		r.notes = append(r.notes, fmt.Sprintf(
@@ -1205,16 +1260,33 @@ func (r *runner) writeIDB(ctx context.Context) (int64, error) {
 			len(existing), orBackupFile(rep.BackupPath), info.HeadHex))
 	}
 
-	in := LoaderInput{Container: r.loader}
-	if parsed, err := rockusb.ParseLoaderImage(r.loader); err == nil {
-		in.Parsed = parsed
+	var (
+		idb           []byte
+		modelName     string
+		modelVerified bool
+	)
+	if rawIDB {
+		idb = append([]byte(nil), r.opts.IDBRaw...)
+		modelName = ModelImageIDBRaw
+		sum := sha256.Sum256(idb)
+		r.event(PhaseIDB, "info", "", fmt.Sprintf(
+			"方案A（SIL-1749）：写回镜像 LBA 64 的原始 RKNS IDB，%d 字节，sha256 %s，跳过模型重建",
+			len(idb), hex.EncodeToString(sum[:8])))
+	} else {
+		in := LoaderInput{Container: r.loader}
+		if parsed, err := rockusb.ParseLoaderImage(r.loader); err == nil {
+			in.Parsed = parsed
+		}
+		var err error
+		idb, err = model.Build(in)
+		if err != nil {
+			return 0, r.fail(PhaseIDB, "", rockusb.ErrFailed, fmt.Sprintf("准备 IDB 失败: %v", err), "", err)
+		}
+		modelName = model.Name()
+		modelVerified = model.Verified()
+		r.event(PhaseIDB, "info", "", fmt.Sprintf("Prepare IDB: model=%s verified=%t, %d B -> LBA %d（字节模型待真机核对）",
+			model.Name(), model.Verified(), len(idb), lba))
 	}
-	idb, err := model.Build(in)
-	if err != nil {
-		return 0, r.fail(PhaseIDB, "", rockusb.ErrFailed, fmt.Sprintf("准备 IDB 失败: %v", err), "", err)
-	}
-	r.event(PhaseIDB, "info", "", fmt.Sprintf("Prepare IDB: model=%s verified=%t, %d B -> LBA %d（字节模型待真机核对）",
-		model.Name(), model.Verified(), len(idb), lba))
 	if int64(len(idb)) != r.plan.IDB.Bytes {
 		warning := fmt.Sprintf("IDB 实际 %d 字节，与 dry-run 计划的 %d 字节不一致（模型与计划可能脱节）", len(idb), r.plan.IDB.Bytes)
 		r.rep.Warnings = append(r.rep.Warnings, warning)
@@ -1222,8 +1294,8 @@ func (r *runner) writeIDB(ctx context.Context) (int64, error) {
 	}
 
 	rep.Bytes = int64(len(idb))
-	rep.Model = model.Name()
-	rep.Verified = model.Verified()
+	rep.Model = modelName
+	rep.Verified = modelVerified
 	rep.Overwritten = overwrite
 
 	if !r.opts.SkipSignatureCheck {
@@ -1240,7 +1312,7 @@ func (r *runner) writeIDB(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	r.event(PhaseIDB, "info", "", fmt.Sprintf(
-		"%d 字节 IDB 写入 LBA %d（%s，原 IDB %s 已备份），读回一致", len(idb), lba, model.Name(), info.Type))
+		"%d 字节 IDB 写入 LBA %d（%s，原 IDB %s 已备份），读回一致", len(idb), lba, modelName, info.Type))
 	return int64(len(idb)), nil
 }
 

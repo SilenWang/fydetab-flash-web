@@ -209,6 +209,17 @@ type Options struct {
 	// IDBBackupPath, when set, receives the bytes read from LBA 64 before any
 	// overwrite. The same bytes are always in the run log as hex.
 	IDBBackupPath string
+	// IDBRaw, when set, are the exact bytes to write at LBA 64 instead of a
+	// model-built IDB: recovery plan A for a damaged IDB (SIL-1749), the RKNS
+	// block the image carries at LBA 64. The bytes are written verbatim, must
+	// start with the RKNS magic and be sector aligned, and are read back and
+	// verified like any other write. No model rebuild happens on this path.
+	IDBRaw []byte
+	// IDBOnly stops the run right after the IDB write + read-back: the GPT,
+	// parameter, partitions, tail erase and final reset are skipped. The
+	// page's "restore IDB" action uses it, so the device is only touched at
+	// LBA 64.
+	IDBOnly bool
 	// Trace receives every USB transfer, successful or not.
 	Trace func(rockusb.Transfer)
 	// Progress receives phase/chunk progress snapshots.

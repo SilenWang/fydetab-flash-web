@@ -41,6 +41,8 @@ func main() {
 	set("ufPlan", js.FuncOf(ufPlan))
 	set("ufRun", js.FuncOf(ufRun))
 	set("ufCancel", js.FuncOf(ufCancel))
+	// P16: recovery plan A — write the image's raw RKNS IDB back to LBA 64.
+	set("ufRepairIDB", js.FuncOf(ufRepairIDB))
 	// M4b: structure + checksum verification with progress, so the page can
 	// say what it checked and how long it took instead of guessing.
 	set("ufVerify", js.FuncOf(ufVerify))

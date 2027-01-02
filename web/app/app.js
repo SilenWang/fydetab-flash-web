@@ -170,6 +170,11 @@ const ui = {
   p9Text: $('p9-text'),
   p9Cancel: $('btn-cancel-p9'),
 
+  // 4 · P16 BootROM IDB recovery (recovery plan A, writes LBA 64 only)
+  idbRow: $('idb-recovery'),
+  idbButton: $('btn-idb-repair'),
+  idbStatus: $('idb-recovery-status'),
+
   // 4 · log
   logLines: $('log-lines'),
   logCount: $('log-count'),
@@ -243,6 +248,10 @@ const state = {
   ufProgress: 0,
   // P8: one read-only export at a time; the numbers are what the progress line
   // renders (bytes read from the device, not bytes in the zip).
+  // P16: recovery plan A — write the image's raw RKNS IDB back to LBA 64.
+  idbRepair: {
+    running: false,
+  },
   // P9: loader read-window diagnostics + low-LBA debug dump.
   p9: {
     diagRunning: false,
@@ -496,6 +505,10 @@ function onWorkerMessage(event) {
     case 'uf-result':
       settle(msg);
       renderUfResult(msg.result);
+      break;
+    case 'uf-repair-result':
+      settle(msg);
+      applyIDBRepairResult(msg.result);
       break;
     case 'uf-plan-result':
       // Plan replies must not go through the write panel: doing that showed
@@ -1764,7 +1777,7 @@ function renderP9() {
   const p9 = state.p9;
   const hasDevice = state.deviceRows.length > 0;
   const running = p9.diagRunning || p9.dumpRunning;
-  const busy = state.busy || state.ufRunning || running || state.logExport.running;
+  const busy = state.busy || state.ufRunning || running || state.logExport.running || state.idbRepair.running;
   ui.p9Row.hidden = !hasDevice;
   ui.p9DiagButton.disabled = busy || !hasDevice || !state.ready;
   ui.p9ReadDumpButton.disabled = busy || !hasDevice || !state.ready;
@@ -1869,6 +1882,92 @@ async function startP9Dump() {
     renderP9();
     updateButtons();
   }
+}
+
+// ---------------------------------------------------------------------------
+// P16 · BootROM IDB recovery (recovery plan A, SIL-1749)
+// ---------------------------------------------------------------------------
+
+function renderIDBRecovery() {
+  const hasDevice = state.deviceRows.length > 0;
+  const running = state.idbRepair.running;
+  const busy =
+    state.busy ||
+    state.ufRunning ||
+    state.p9.diagRunning ||
+    state.p9.dumpRunning ||
+    state.logExport.running ||
+    running;
+  ui.idbRow.hidden = !hasDevice;
+  ui.idbButton.disabled = busy || !hasDevice || !state.ready;
+  ui.idbButton.textContent = running ? t('idbrecover.running') : t('idbrecover.action');
+}
+
+function bytesToBase64(bytes) {
+  const chunk = 0x8000;
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+async function startIDBRepair() {
+  if (state.idbRepair.running || !state.ready) return;
+  if (state.deviceRows.length === 0) {
+    setBanner(t('p9.noDevice'), 'warn');
+    return;
+  }
+  const confirmed = globalThis.confirm ? globalThis.confirm(t('idbrecover.confirm')) : true;
+  if (!confirmed) return;
+  state.idbRepair.running = true;
+  renderIDBRecovery();
+  updateButtons();
+  log.info('device', t('idbrecover.started'));
+  try {
+    // The known-good RKNS block is shipped next to the page; the core checks
+    // its sha256 before sending any WRITE_LBA (recovery plan A).
+    const resp = await fetch('./idb-rkns-lba64.bin');
+    if (!resp.ok) throw new Error(`idb-rkns-lba64.bin: ${resp.status}`);
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    await request(
+      {
+        type: 'uf-repair-idb',
+        idbBase64: bytesToBase64(bytes),
+        opts: { deviceHandle: currentHandle(), timeoutMs: 600000 },
+      },
+      { timeoutMs: 600000 },
+    );
+  } catch (err) {
+    state.idbRepair.running = false;
+    log.error('device', t('idbrecover.failed', { reason: err.message }));
+    setBanner(t('idbrecover.failed', { reason: err.message }), 'error');
+    renderIDBRecovery();
+    updateButtons();
+  }
+}
+
+function applyIDBRepairResult(result) {
+  state.idbRepair.running = false;
+  renderIDBRecovery();
+  updateButtons();
+  if (result?.ok) {
+    const idb = result.run?.idb ?? {};
+    log.info(
+      'device',
+      t('idbrecover.done', {
+        bytes: idb.bytes ?? 0,
+        lba: idb.lba ?? 64,
+        model: idb.model ?? '',
+        verified: String(result.run?.idb?.verified ?? ''),
+      }),
+    );
+    setBanner(t('idbrecover.doneBanner'), 'info');
+    return;
+  }
+  const reason = result?.error || result?.kind || 'unknown';
+  log.error('device', t('idbrecover.failed', { reason }));
+  setBanner(t('idbrecover.failed', { reason }), 'error');
 }
 
 function applyP9DiagResult(result) {
@@ -2320,6 +2419,7 @@ function updateButtons(precomputed) {
   ui.eraseConfirm.disabled = state.ufRunning;
   renderLogExport();
   renderP9();
+  renderIDBRecovery();
 
   renderCtaHint(result);
 }
@@ -2593,6 +2693,7 @@ function wireEvents() {
   ui.p9DiagButton.addEventListener('click', startP9Diag);
   ui.p9ReadDumpButton.addEventListener('click', startP9Dump);
   ui.p9Cancel.addEventListener('click', cancelP9);
+  ui.idbButton.addEventListener('click', startIDBRepair);
   ui.exportLog.addEventListener('click', exportLog);
   ui.toggleLog.addEventListener('click', () => setLogOpen(ui.logBody.hidden));
 

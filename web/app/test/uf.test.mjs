@@ -299,4 +299,35 @@ test('the wasm core plans and executes a write with the image-embedded loader', 
     assert.equal(res.kind, 'plan');
     assert.match(res.error, /解析镜像/);
   });
+
+  await t.test('IDB recovery (plan A) writes the shipped RKNS block to LBA 64 only', async () => {
+    const api = await bootCore();
+    const idb = await readFile(new URL('../idb-rkns-lba64.bin', import.meta.url));
+    const res = JSON.parse(await api.ufRepairIDB(idb.toString('base64'), { mock: true }));
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.run.idb.model, 'image-lba64-rkns');
+    assert.equal(res.run.idb.bytes, idb.length);
+    assert.equal(res.run.idb.lba, 64);
+    assert.equal(res.run.idb.overwritten, true);
+    assert.equal(res.run.idb.existing, 'unknown');
+    assert.equal(res.run.idb.existingMagic, 'b709b81d');
+    assert.equal(res.run.bytesWritten, idb.length);
+    assert.equal(res.run.phases.some((ph) => ph.phase === 'wl'), false, 'IDB-only must not run the write phase');
+  });
+
+  await t.test('IDB recovery refuses a block that is not the known-good image block', async () => {
+    const api = await bootCore();
+    const bad = Buffer.alloc(270336);
+    bad.write('RKNS', 0, 'ascii');
+    await assert.rejects(() => api.ufRepairIDB(bad.toString('base64'), { mock: true }), /does not match/);
+  });
+
+  await t.test('IDB recovery refuses before opening a device when no bridge is bound', async () => {
+    const api = await bootCore();
+    const idb = await readFile(new URL('../idb-rkns-lba64.bin', import.meta.url));
+    const res = JSON.parse(await api.ufRepairIDB(idb.toString('base64'), { mock: false }));
+    assert.equal(res.ok, false);
+    assert.equal(res.kind, 'device');
+    assert.match(res.error, /USB 桥接/);
+  });
 });

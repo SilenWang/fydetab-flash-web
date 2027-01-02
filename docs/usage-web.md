@@ -91,6 +91,22 @@
   另有 `thoriumos-debug-logs/EXPORT-INFO.txt` 记录文件/目录/符号链接数、跳过项与原因。
 - 跳过特殊文件（设备节点/FIFO/socket）与超过上限的条目（单文件 256 MiB、总量 1 GiB），跳过项写进报告与 `EXPORT-INFO.txt`。
 
+### 恢复被覆盖的 BootROM IDB（P16，方案A）
+
+刷写报 `ERR_DEVICE_NOT_SUPPORT（-10） / LBA 64 有非 IDB 字节（magic ...）` 时，说明设备 LBA 64 的
+RKNS New IDB 被写坏（P9/P15 的低 LBA dump 已修复为不再覆盖它）。页面提供一次性恢复：
+
+- 页面底部「**恢复 BootROM IDB（LBA 64）**」按钮（设备在 LOADER 时出现，需确认）：把镜像 LBA 64 的
+  原始 RKNS 块（`web/app/idb-rkns-lba64.bin`，528 扇区 = 270,336 B，sha256
+  `f6e27997c482e5e4831869fe86f40fae0263c1c80d06b78324e835c9ee9b39f2`）写回设备 LBA 64，然后
+  `READ_LBA` 逐字节读回校验。
+- **只写 LBA 64..591，不做 Download Boot、不写 GPT/分区、不复位**（`internal/uf` 的 `IDBRepairPlan` +
+  `IDBOnly`）；不用任何 IDB 字节模型重建（避免 SIL-515 的 rk28 覆盖 New IDB），页面发的字节与镜像
+  LBA 64 完全一致，core 先核对 sha256 再发第一条 `WRITE_LBA`。
+- 恢复成功后（`IDB 已写回并读回校验通过`）再刷 P16 调试镜像即可。
+- 注意：该块与 P5/P7/P9/P15 各镜像 LBA 64 的字节完全一致（同一构建链）；设备必须处于 LOADER
+  （Vol+ + 电源），MASKROM 下会被拒绝并提示先进入 LOADER。
+
 ### 失败时会说什么
 
 | 页面提示 | 含义 / 下一步 |
@@ -181,6 +197,10 @@ P9 调试镜像 = P7b 调试镜像 + `chromeos-base/thoriumos-lbdump`（`USE=tho
 
 1. 读**设备自己的 GPT**（不是出包镜像的 GPT），在 32 MiB 窗口内找**最大的未分配区间**；
    LBA 0..33（MBR / GPT 头 / 分区项）永不作为候选，任何分区覆盖的扇区也不会被写。
+   **BootROM IDB 保留区 LBA 64..639（288 KiB，含 LBA 64 的 RKNS New IDB，不在 GPT 里）也永不作为候选**：
+   P9/P15 采集器把真机 GPT 的空闲区 LBA 34..16383 当作落点、从 LBA 34 写 dump，结果把 LBA 64 的 IDB
+   覆盖了，下一次刷写报 `LBA 64 有非 IDB 字节（magic b709b81d）`（SIL-1749）。采集器与 `lbdump.Write`
+   都会拒绝与 64..639 重叠的区间（包括显式配置的 `LBDUMP_LBA`）。
 2. 把 `/mnt/stateful_partition/thoriumos-debug-logs/` 按优先级打包成 gzip+tar
    （顺序：`logs/chrome/chrome`、`logs/ui/ui.LATEST`、`logs/system/messages`、`system.txt`、`dmesg.log`、
    `status.txt`、`lsmod.txt`、`crash/`、其余）；装不下就**丢最不重要的文件**（不越界），丢弃清单写进
@@ -191,13 +211,15 @@ P9 调试镜像 = P7b 调试镜像 + `chromeos-base/thoriumos-lbdump`（`USE=tho
    `/var/log/thoriumos-lbdump.log`），不影响启动。
 
 **落点可配置**：镜像内 `/etc/thoriumos-lbdump.conf` 的 `LBDUMP_LBA`/`LBDUMP_SECTORS` 留空 = 开机按设备 GPT
-自动推导；填值则固定落点。读取端（页面 / `pixi run lbdump`）的 `lba` 留空 = 扫描前 32 MiB，填值 = 只读该
-LBA。`LBDUMP_MAX_BYTES` 默认 8 MiB。
+自动推导；填值则固定落点（与 IDB 保留区重叠会被拒绝）。读取端（页面 / `pixi run lbdump`）的 `lba` 留空 =
+扫描前 32 MiB，填值 = 只读该 LBA。`LBDUMP_MAX_BYTES` 默认 8 MiB。
 
-> **初步默认值，待真机定稿**：P7b 出包镜像的 GPT 在 32 MiB 窗口内唯一的空闲区间是 **LBA 34..63
-> （30 扇区 = 15360 字节）**（LBA 64..65599 是 RWFW 分区），按它推导的默认落点就是这里；空间很小，
-> 只能装下少量日志。**最终落点待用户真机 GPT dump（`thoriumos-diag.json`）确认后定稿**；如果真机 GPT
-> 在窗口内有大空闲区间，采集器会自动选它，无需改镜像。
+> **真机落点（P16 起）**：设备 GPT 在窗口内最大的空闲区是 **LBA 34..16383**（uboot 从 16384 开始），
+> 但 IDB 在 LBA 64（不在 GPT 里）。扣除保留区 LBA 64..639 后，采集器从 **LBA 640** 开始写，容量
+> **15744 扇区 = 8,060,928 B（≈7.69 MiB）**，仍能装下 P15 的 crash 日志（约 6 MB 估算）。
+> P7b 出包镜像的 GPT 只有 LBA 34..63 空闲（LBA 64..65599 是 RWFW），仍落在 34..63（15,360 B）。
+> 留出 IDB 后可用容量少 310 KB；`user_snap` 等低优先级项（rank 10）先被丢弃，`crash/`（rank 8）保留，
+> 见 `internal/lbdump/region_test.go` 的 `TestP15BudgetFitsAboveIDB`。
 
 ### 读取端（只读）
 
@@ -229,7 +251,8 @@ LBA。`LBDUMP_MAX_BYTES` 默认 8 MiB。
 pixi run build
 pixi run test
 
-# 2. P9 离线自测：合成 GPT 盘（仅 LBA 34..63 空闲）→ 采集器打包/写入/回读校验 → lbdump 读取解包
+# 2. P9/P16 离线自测：合成 GPT 盘（P7b 形状 LBA 34..63 空闲 + 真机形状 LBA 34..16383 空闲）
+#    采集器打包/写入/回读校验、IDB 保留区不被触碰、显式重叠配置被拒 → lbdump 读取解包
 pixi run p9-selftest
 
 # 3. 真实 P7b 镜像：完整 GPT dump + 窗口内空闲区间（只读）
@@ -243,6 +266,10 @@ pixi run lbdump -- -image <disk.img> -lba 34 -out logs.tar.gz
 - `internal/diag/diag_test.go`：32 MiB 边界二分、`0xCC`/全零/全 FF/数据分类、跨边界长度测试、无窗口设备。
 - `internal/lbdump/lbdump_test.go`：容器往返、扫描定位、无转储/损坏/截断/不支持版本分类、GPT 推区间、
   紧缩时按优先级丢弃并写清单、固定时钟可复现；`boundary_test.go` 静态断言读路径不出现写原语。
+- `internal/lbdump/region_test.go`：真机形状 GPT（LBA 34..16383 全空）必须避开 IDB 保留区并选 LBA 640、
+  P7b 形状保持 34..63、只落在保留区内报 `no-free-region`、`Write` 拒绝跨到 LBA 64、显式区间校验、
+  P15 预算（4 MiB crash dump + 8 份 user_snap）在新容量内不丢 crash/。
+- `internal/uf/idb_repair_test.go`：方案A 只写 LBA 64 并读回、拒绝非 RKNS 块、保留有效旧 IDB、MASKROM 拒绝。
 - `web/app/test/p9.test.mjs`：JS 模块（LBA 输入解析、错误 kind 文案、分块装配、不完整流）。
 - `web/app/test/p9-worker.test.mjs`：真实 wasm 核心 + mock rockusb 盘（≥32 MiB 返回 `0xCC`）端到端跑诊断
   （边界 `0xffff`→`0x10000`、能力位、GPT 空闲区间 `34..63`、建议区间）与转储读取（扫描/指定 LBA/篡改报错），

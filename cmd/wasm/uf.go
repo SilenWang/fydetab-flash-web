@@ -18,7 +18,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -531,6 +533,148 @@ func ufRun(_ js.Value, args []js.Value) any {
 			res.Facts.LoaderSource = out.Loader.Source
 			res.Facts.LoaderNonImage = out.Loader.NonImage
 		}
+		if runErr != nil {
+			res.Kind = "run"
+			res.Error = runErr.Error()
+			return json.Marshal(res)
+		}
+		res.OK = true
+		return json.Marshal(res)
+	})
+}
+
+// bytesSource is a tiny Source for the IDB-only repair run: there is no image
+// to read, so the raw IDB block itself stands in as the source bytes.
+type bytesSource struct{ data []byte }
+
+func (s bytesSource) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off >= int64(len(s.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, s.data[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// ufRepairIDB(rawBase64, opts, onEvent) is recovery plan A for SIL-1749: write
+// the image's own RKNS block (web/app/idb-rkns-lba64.bin) back to LBA 64,
+// verify it by read-back, and stop. No byte model is used and no other sector
+// is written, so the SIL-515 failure cannot repeat.
+func ufRepairIDB(_ js.Value, args []js.Value) any {
+	if len(args) == 0 || args[0].Type() != js.TypeString {
+		return promiseReject(fmt.Errorf("ufRepairIDB: raw IDB base64 string is required"))
+	}
+	raw, err := base64.StdEncoding.DecodeString(args[0].String())
+	if err != nil {
+		return promiseReject(fmt.Errorf("ufRepairIDB: decode IDB: %w", err))
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != uf.IDBRecoverySHA256 {
+		return promiseReject(fmt.Errorf("ufRepairIDB: IDB sha256 %x does not match the known-good image block %s",
+			sum, uf.IDBRecoverySHA256))
+	}
+	opts := ufOptions{EraseTail: string(uf.EraseNone), Retries: 1}
+	if len(args) > 1 && args[1].Type() == js.TypeObject && !args[1].IsNull() {
+		opts, err = ufOptionsFromJS(args[1])
+		if err != nil {
+			return promiseReject(err)
+		}
+	}
+	var onEvent js.Value
+	if len(args) > 2 && args[2].Type() == js.TypeFunction {
+		onEvent = args[2]
+	}
+
+	return promise(func() ([]byte, error) {
+		res := ufRunResult{
+			Image: ufImageInfo{Name: "idb-rkns-lba64.bin", Size: int64(len(raw))},
+			Facts: ufFacts{EraseMode: string(uf.EraseNone), TotalBytes: int64(len(raw))},
+		}
+
+		var emit func(kind string, payload any)
+		var eventFn js.Func
+		if onEvent.Type() == js.TypeFunction {
+			eventFn = js.FuncOf(func(_ js.Value, cbArgs []js.Value) any {
+				kind := ""
+				if len(cbArgs) > 0 && cbArgs[0].Type() == js.TypeString {
+					kind = cbArgs[0].String()
+				}
+				body := ""
+				if len(cbArgs) > 1 && cbArgs[1].Type() == js.TypeString {
+					body = cbArgs[1].String()
+				}
+				onEvent.Invoke(kind, body)
+				return nil
+			})
+			defer eventFn.Release()
+			emit = func(kind string, payload any) {
+				data, err := json.Marshal(payload)
+				if err != nil {
+					return
+				}
+				eventFn.Invoke(kind, string(data))
+			}
+		}
+
+		sampler := uf.NewTraceSampler(uf.DefaultTraceHeadExchanges, uf.DefaultTraceGrowEvery)
+		runOpts := uf.Options{
+			Timeout:            opts.Timeout,
+			Retries:            opts.Retries,
+			ReenumTimeout:      opts.ReenumTimeout,
+			IDBRaw:             raw,
+			IDBOnly:            true,
+			RewriteIDB:         true,
+			IDB:                uf.NewRKBOOTModel(),
+			SkipSignatureCheck: opts.Mock,
+			SkipReadback:       opts.Mock,
+			Trace: func(tr rockusb.Transfer) {
+				kept := sampler.Admit(tr)
+				if kept && emit != nil {
+					emit("trace", uf.TransferEventOf(tr))
+				}
+			},
+			Event: func(ev uf.Event) {
+				if emit != nil {
+					emit("event", ev)
+				}
+			},
+			Progress: func(p uf.Progress) {
+				if emit != nil {
+					emit("progress", p)
+				}
+			},
+		}
+
+		var conn uf.Connector
+		if opts.Mock {
+			corrupt := make([]byte, 8*uf.SectorSize)
+			corrupt[0], corrupt[1], corrupt[2], corrupt[3] = 0xb7, 0x09, 0xb8, 0x1d
+			conn = uf.NewSimConnector(uf.SimConfig{
+				Mode: rockusb.ModeLoader, BCDUSB: 0x0201, FlashSectors: 4096, IDB: corrupt,
+			})
+		} else {
+			if bridgeJS.Type() == js.TypeUndefined {
+				res.Kind = "device"
+				res.Error = "USB 桥接还没有绑定：先点“授权设备”"
+				return json.Marshal(res)
+			}
+			conn = &uf.BridgeConnector{
+				Bridge: &jsBridge{bridge: bridgeJS},
+				Handle: opts.DeviceHandle,
+				// Recovery only runs on a device already in LOADER (Vol+);
+				// no Download Boot is ever sent.
+				MaskromFirst: false,
+			}
+		}
+
+		ctx, cancel := newUfContext()
+		defer cancel()
+		out, runErr := uf.Run(ctx, uf.IDBRepairPlan(raw), bytesSource{data: raw}, conn, runOpts)
+		res.Run = out
+		stats := sampler.Stats()
+		res.Trace = &stats
 		if runErr != nil {
 			res.Kind = "run"
 			res.Error = runErr.Error()

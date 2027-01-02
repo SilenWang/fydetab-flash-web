@@ -89,20 +89,25 @@ P9 adds two read-only entries to the page, next to the P8 export:
 5. On a tablet booted with the **P9 debug image**, click **Read low-LBA dump** (LBA/sector fields empty = scan).
 6. The browser saves `thoriumos-lbdump.tar.gz` — send that file back.
 
-> **The first capture may only hold small files.** The preliminary region (LBA 34..63) is 15,360 bytes, so the
-> payload cap is 14,848 bytes and the large `logs/chrome/chrome` is dropped by priority; the first dump usually
-> carries only `logs/ui/ui.LATEST`, `logs/system/messages`, `logs/system/status.txt` (the drop list is in
-> `LBDUMP-INFO.txt` inside the archive). That is expected and does not mean P9 failed: use `thoriumos-diag.json`
-> to finalise the placement from the board's real GPT, then take one more capture.
-
 Read-only by construction: the page only issues `READ_LBA` and read-only info commands; it never writes the eMMC,
 never touches GitHub Pages (local `pixi run dev` only) and uploads nothing.
 
-The dump placement is **preliminary** until the board's own GPT dump is in: on the P7b image's GPT the only free
-run inside 32 MiB is LBA 34..63 (15360 bytes), which is tiny. The P9 collector re-derives the region from the
-device's GPT at boot (largest unallocated run inside the window, LBA 0..33 never a candidate) and the image config
-(`/etc/thoriumos-lbdump.conf`) accepts an explicit `LBDUMP_LBA`/`LBDUMP_SECTORS` once the real dump confirms the
-final location. Details and the offline audit commands: [docs/usage-web.md](docs/usage-web.md) (Chinese).
+**The dump never covers the BootROM IDB (LBA 64).** On the real device the largest GPT-free run in the window is
+LBA 34..16383, but the New IDB ("RKNS") sits at LBA 64 outside the GPT. P9/P15 wrote their dump from LBA 34 and
+clobbered it, which made the next flash fail with `LBA 64 has non-IDB bytes (magic ...)` (SIL-1749). Since P16 the
+collector and `lbdump.Write` reserve **LBA 64..639** (288 KiB) and place the dump at **LBA 640..16383**
+(15,744 sectors, 8,060,928 B); the P7b image shape still uses LBA 34..63. The P15 crash tree (~6 MB estimate)
+still fits, and `crash/` dumps keep priority over live-log snapshots.
+
+### Restoring a clobbered IDB (recovery plan A)
+
+If a flash fails at LBA 64, the page offers **Restore IDB**: it writes the image's own RKNS block at LBA 64
+(`web/app/idb-rkns-lba64.bin`, 528 sectors = 270,336 B, sha256
+`f6e27997c482e5e4831869fe86f40fae0263c1c80d06b78324e835c9ee9b39f2`, identical across P5/P7/P9/P15 images) back
+to the device and verifies it by read-back. It only touches LBA 64..591: no Download Boot, no GPT/partition
+write, no reset, and no byte-model rebuild (so the SIL-515 rk28-over-RKNS mistake cannot repeat). The device must
+be in LOADER. See [docs/p16-idb-recovery.md](docs/p16-idb-recovery.md) and
+[docs/usage-web.md](docs/usage-web.md) (Chinese) for details and the offline audit commands.
 
 ## Docs
 

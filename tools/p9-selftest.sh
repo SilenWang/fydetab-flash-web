@@ -156,6 +156,97 @@ THORIUMOS_DEBUG_STATE_DIR="$WORK/logs" THORIUMOS_LBDUMP_BIN="$WORK/fakebin/fake-
 grep -q 'invoked' "$WORK/calls-logs" && echo "ok   logs present -> collector invoked" || { echo "FAIL collector not invoked with logs"; FAILS=$((FAILS + 1)); }
 fi
 
+echo "== 10. device-shaped GPT (LBA 34..16383 free) must not touch the IDB at LBA 64 =="
+# The real board's GPT leaves LBA 34..16383 unallocated (uboot starts at
+# 16384), while the BootROM New IDB sits at LBA 64. The P9/P15 collector wrote
+# its dump from LBA 34 and clobbered the IDB (SIL-1749). Recreate that shape
+# with a synthetic RKNS-looking block at LBA 64..639 and require the collector
+# to pick a region above it and leave the block byte-identical.
+go run ./cmd/lbdump -make-gpt "$WORK/disk-device.img" -disk-sectors 0x20000 \
+  -partitions 'uboot:16384:8192,resource:24580:32768,KERN-A:57408:65536,STATE:73728:57311' \
+  >"$WORK/make-gpt-device.json" 2>"$WORK/make-gpt-device.err" || {
+  echo "P9_SELFTEST_FAIL (make-gpt device-shaped)"; cat "$WORK/make-gpt-device.err"; exit 1
+}
+node - "$WORK/disk-device.img" <<'EOF'
+const fs = require('fs');
+const fd = fs.openSync(process.argv[2], 'r+');
+const buf = Buffer.alloc(576 * 512);
+buf.write('RKNS', 0, 'ascii');
+for (let i = 4; i < buf.length; i++) buf[i] = (i * 31 + 7) & 0xff;
+fs.writeSync(fd, buf, 0, buf.length, 64 * 512);
+fs.closeSync(fd);
+EOF
+idb_hash() {
+  node -e 'const fs=require("fs"),c=require("crypto");const fd=fs.openSync(process.argv[1],"r");const b=Buffer.alloc(576*512);fs.readSync(fd,b,0,b.length,64*512);console.log(c.createHash("sha256").update(b).digest("hex"))' "$1"
+}
+IDB_BEFORE=$(idb_hash "$WORK/disk-device.img")
+check "IDB fixture written" "yes" "$([ -n "$IDB_BEFORE" ] && echo yes || echo no)"
+"$WORK/collector" -device "$WORK/disk-device.img" -state-dir "$WORK/logs" \
+  -status "$WORK/status-device.json" -tag p9-selftest-device 2>>"$WORK/collector.err"
+DEVICE_RC=$?
+check "collector exit code (device-shaped GPT)" "0" "$DEVICE_RC"
+node - "$WORK/status-device.json" <<'EOF'
+const fs = require('fs');
+const status = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const assert = (name, want, got) => {
+  if (String(want) !== String(got)) {
+    console.log(`FAIL ${name} = ${JSON.stringify(got)} (want ${JSON.stringify(want)})`);
+    process.exitCode = 1;
+  } else {
+    console.log(`ok   ${name} = ${JSON.stringify(got)}`);
+  }
+};
+assert('device status.ok', true, status.ok);
+assert('device status.written', true, status.written);
+assert('device status.verified', true, status.verified);
+assert('device region.lba >= 640 (above IDB reservation)', true, status.region?.lba >= 640);
+assert('device region.lba', 640, status.region?.lba);
+assert('device region.sectors', 15744, status.region?.sectors);
+assert('device region.source', 'gpt-free-run', status.region?.source);
+EOF
+[ $? -eq 0 ] || FAILS=$((FAILS + 1))
+IDB_AFTER=$(idb_hash "$WORK/disk-device.img")
+check "IDB bytes untouched by the collector" "$IDB_BEFORE" "$IDB_AFTER"
+go run ./cmd/lbdump -image "$WORK/disk-device.img" -out "$WORK/logs-device.tar.gz" >"$WORK/read-device.json" 2>"$WORK/read-device.err"
+check "read back device-shaped dump exit code" "0" "$?"
+node - "$WORK/read-device.json" <<'EOF'
+const fs = require('fs');
+const report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const assert = (name, want, got) => {
+  if (String(want) !== String(got)) {
+    console.log(`FAIL ${name} = ${JSON.stringify(got)} (want ${JSON.stringify(want)})`);
+    process.exitCode = 1;
+  } else {
+    console.log(`ok   ${name} = ${JSON.stringify(got)}`);
+  }
+};
+assert('device read.ok', true, report.ok);
+assert('device read location.lba', 640, report.location?.lba);
+EOF
+[ $? -eq 0 ] || FAILS=$((FAILS + 1))
+
+echo "== 11. an explicit config region covering LBA 64 is refused =="
+"$WORK/collector" -device "$WORK/disk-device.img" -state-dir "$WORK/logs" \
+  -status "$WORK/status-overlap.json" -lba 34 -sectors 16350 -tag p9-selftest-overlap 2>>"$WORK/collector.err"
+node - "$WORK/status-overlap.json" <<'EOF'
+const fs = require('fs');
+const status = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const assert = (name, want, got) => {
+  if (String(want) !== String(got)) {
+    console.log(`FAIL ${name} = ${JSON.stringify(got)} (want ${JSON.stringify(want)})`);
+    process.exitCode = 1;
+  } else {
+    console.log(`ok   ${name} = ${JSON.stringify(got)}`);
+  }
+};
+assert('overlap status.ok', false, status.ok);
+assert('overlap status.kind', 'unsafe-region', status.kind);
+assert('overlap status.written', false, status.written);
+EOF
+[ $? -eq 0 ] || FAILS=$((FAILS + 1))
+IDB_AFTER2=$(idb_hash "$WORK/disk-device.img")
+check "IDB bytes untouched after refused explicit region" "$IDB_BEFORE" "$IDB_AFTER2"
+
 echo
 if [ "$FAILS" -eq 0 ]; then
   echo "P9_SELFTEST_OK (checks=$CHECKS node_asserts=2 failures=0) work=$WORK"
