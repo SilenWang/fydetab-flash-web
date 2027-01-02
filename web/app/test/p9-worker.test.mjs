@@ -132,9 +132,12 @@ function gptHeader({ myLBA, altLBA, firstUsable, lastUsable, entryLBA, entriesCR
   return out;
 }
 
-// P7b shape: RWFW/uboot owns LBA 64..65599, so the only free run inside the
-// 32 MiB window is LBA 34..63 (15360 bytes).
-function buildP9Disk(payload, { capacity = 15360 } = {}) {
+// Device shape since P16: uboot starts at LBA 16384, so the free run inside the
+// 32 MiB window is LBA 34..16383 while the BootROM IDB occupies LBA 64..639.
+// The P16 collector therefore writes the dump at LBA 640..16383.
+const P16_DUMP_LBA = 640;
+
+function buildP9Disk(payload, { capacity = 0x4000 } = {}) {
   const disk = new Uint8Array(DISK_SECTORS * 512);
   const view = new DataView(disk.buffer);
   disk[446 + 4] = 0xee;
@@ -143,9 +146,9 @@ function buildP9Disk(payload, { capacity = 15360 } = {}) {
   view.setUint16(510, 0xaa55, true);
 
   const entries = new Uint8Array(128 * 128);
-  entries.set(gptEntry(0, KERN_GUID, 64, 65599, 'RWFW'), 0);
-  entries.set(gptEntry(1, KERN_GUID, 0x11000, 0x11000 + 299, 'KERN-A'), 128);
-  entries.set(gptEntry(2, LINUX_GUID, 0x12000, DISK_SECTORS - 34, 'STATE'), 256);
+  entries.set(gptEntry(0, KERN_GUID, 16384, 65599, 'uboot'), 0);
+  entries.set(gptEntry(1, KERN_GUID, 69632, 69632 + 299, 'KERN-A'), 128);
+  entries.set(gptEntry(2, LINUX_GUID, 73728, DISK_SECTORS - 34, 'STATE'), 256);
   const entriesCRC = crc32(entries);
 
   disk.set(gptHeader({ myLBA: 1, altLBA: DISK_SECTORS - 1, firstUsable: 34, lastUsable: DISK_SECTORS - 34, entryLBA: 2, entriesCRC }), 512);
@@ -159,7 +162,18 @@ function buildP9Disk(payload, { capacity = 15360 } = {}) {
     }),
     (DISK_SECTORS - 1) * 512,
   );
-  disk.set(p9Container(payload, capacity), 34 * 512);
+
+  // A pre-P16 dump header at LBA 34 whose payload was overwritten by the
+  // restored IDB (LBA 64..591): its header CRC is valid but its payload is not.
+  const legacyPayload = new Uint8Array(600 * 512).fill(0x4f);
+  disk.set(p9Container(legacyPayload, 0x800000), 34 * 512);
+  const idb = new Uint8Array(528 * 512);
+  idb.set(new TextEncoder().encode('RKNS'), 0);
+  for (let i = 4; i < idb.length; i += 1) idb[i] = (i * 31 + 7) & 0xff;
+  disk.set(idb, 64 * 512);
+
+  // The usable P16 dump above the IDB reservation.
+  disk.set(p9Container(payload, capacity), P16_DUMP_LBA * 512);
   return { disk, backups: { entriesLBA: backupEntriesLBA } };
 }
 
@@ -280,17 +294,18 @@ test('P9 diagnostics and low-LBA dump over a mock 32 MiB window', async (t) => {
   assert.equal(diag.result.gpt.entries.length, 3);
   assert.deepEqual(
     diag.result.gpt.freeRunsInWindow.map((r) => [r.firstLba, r.lastLba]),
-    [[34, 63]],
+    [[34, 16383]],
   );
-  assert.equal(diag.result.suggestedRegion.lba, 34);
-  assert.equal(diag.result.suggestedRegion.sectors, 30);
+  assert.equal(diag.result.suggestedRegion.lba, P16_DUMP_LBA);
+  assert.equal(diag.result.suggestedRegion.sectors, 16384 - P16_DUMP_LBA);
   assert.equal(diag.result.preliminaryRegion.lba, 34);
   assert.ok(diag.events.some((e) => e.payload?.tag === 'window'));
 
-  // 2) Low-LBA dump: scanning the window finds the container at LBA 34.
+  // 2) Low-LBA dump: auto-scan skips the corrupt legacy header at LBA 34 and
+  // finds the usable P16 container at LBA 640.
   const scanned = await callP9('p9-lbdump', {}, 'p9-lbdump-result');
   assert.equal(scanned.result.ok, true, JSON.stringify(scanned.result.error));
-  assert.equal(scanned.result.location.lba, 34);
+  assert.equal(scanned.result.location.lba, P16_DUMP_LBA);
   assert.equal(scanned.result.location.method, 'scan');
   assert.equal(scanned.result.report.payloadBytes, payload.byteLength);
   assert.equal(scanned.result.report.payloadSha256, createHash('sha256').update(payload).digest('hex'));
@@ -298,21 +313,28 @@ test('P9 diagnostics and low-LBA dump over a mock 32 MiB window', async (t) => {
   assert.deepEqual(new Uint8Array(await scanned.result.blob.arrayBuffer()), payload);
 
   // 3) An explicit LBA skips the scan.
-  const explicit = await callP9('p9-lbdump', { lba: 34 }, 'p9-lbdump-result');
+  const explicit = await callP9('p9-lbdump', { lba: P16_DUMP_LBA }, 'p9-lbdump-result');
   assert.equal(explicit.result.ok, true);
   assert.equal(explicit.result.location.method, 'explicit');
   assert.equal(explicit.result.blob.size, payload.byteLength);
 
-  // 4) A wiped header is classified as "no dump", not as a corrupt one.
+  // 4) Only the legacy header left: the scan reports it as corrupt (the old
+  // payload was overwritten by the IDB), not as a usable dump. Once both
+  // headers are wiped it is classified as "no dump".
+  disk.fill(0, P16_DUMP_LBA * 512, (P16_DUMP_LBA + 1) * 512);
+  const legacyOnly = await callP9('p9-lbdump', {}, 'p9-lbdump-result');
+  assert.equal(legacyOnly.result.ok, false);
+  assert.equal(legacyOnly.result.error.kind, 'dump-corrupt');
+  assert.match(legacyOnly.result.error.message, /LBA 34/);
   disk.fill(0, 34 * 512, 35 * 512);
   const empty = await callP9('p9-lbdump', {}, 'p9-lbdump-result');
   assert.equal(empty.result.ok, false);
   assert.equal(empty.result.error.kind, 'no-dump');
 
   // 5) A flipped payload byte fails the sha256 check.
-  disk.set(p9Container(payload, 15360), 34 * 512);
-  disk[34 * 512 + 512 + 3] ^= 0xff;
-  const corrupt = await callP9('p9-lbdump', { lba: 34 }, 'p9-lbdump-result');
+  disk.set(p9Container(payload, 0x4000), P16_DUMP_LBA * 512);
+  disk[P16_DUMP_LBA * 512 + 512 + 3] ^= 0xff;
+  const corrupt = await callP9('p9-lbdump', { lba: P16_DUMP_LBA }, 'p9-lbdump-result');
   assert.equal(corrupt.result.ok, false);
   assert.equal(corrupt.result.error.kind, 'dump-corrupt');
 
