@@ -10,6 +10,9 @@
 //   - the target run comes from the device's *own* GPT dump (never from the
 //     image's table, which the flashing path does not rewrite);
 //   - LBA 0..33 (MBR, GPT header, entry array) is never a candidate;
+//   - the BootROM IDB block at LBA 64..639 (outside the GPT, read by the
+//     BootROM at power-up) is never a candidate either: P9/P15 wrote from LBA
+//     34 and clobbered the IDB, which broke the next flash (SIL-1749);
 //   - the region is capped, and a payload larger than the region is reduced by
 //     dropping the least useful log files, not by overflowing;
 //   - no GPT, no free run, or no logs means "write nothing and say so quietly",
@@ -37,7 +40,7 @@ import (
 const (
 	defaultStateDir = "/mnt/stateful_partition/thoriumos-debug-logs"
 	defaultConfig   = "/etc/thoriumos-lbdump.conf"
-	defaultBuildTag = "p9-debug"
+	defaultBuildTag = "p16-debug"
 )
 
 type status struct {
@@ -157,6 +160,19 @@ func main() {
 		}
 		region.Bytes = region.Sectors * lbdump.SectorSize
 		region.Note = "显式配置的转储区间（来自真机 GPT dump 或人工指定）"
+		// An explicit LBA is still never allowed to cover the BootROM IDB
+		// block: a stale /etc/thoriumos-lbdump.conf from P9 (LBA 34..16383)
+		// must not be able to clobber LBA 64 again (SIL-1749).
+		if lbdump.OverlapsBootloader(region.LBA, region.Sectors) {
+			resFirst, resLast := lbdump.BootloaderReservedRange()
+			st.Kind = "unsafe-region"
+			st.Message = fmt.Sprintf("显式配置的区间 LBA %d..%d 与 BootROM IDB 保留区 LBA %d..%d 重叠，拒绝写入",
+				region.LBA, region.LBA+region.Sectors-1, resFirst, resLast)
+			st.RegionErr = st.Message
+			writeStatus(*statusOut, st)
+			logf("%s", st.Message)
+			return
+		}
 	case gerr != nil:
 		st.Kind = "no-gpt"
 		st.Message = "没有可用的设备 GPT，拒绝自动选择写入区间（安全优先）；可用 -lba 指定"

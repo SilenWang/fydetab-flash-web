@@ -14,7 +14,9 @@
 - **大镜像读取已实现但未用真机大文件验证**：页面把 `File` 交给 worker，Go 通过 `rkfw.OpenReaderAt` 分块读；
   默认不做全镜像 MD5（页面里 `verify:false`），需要时可打开。
 - **IDB 字节模型仍待真机核对**（`rk28-rc4` / `raw-loader`），真机第一次写入时应该先看日志里的
-  `gpt` 阶段是否符合预期。
+  `gpt` 阶段是否符合预期。设备 LBA 64 被写坏时，页面「恢复设备 IDB」使用**镜像 LBA 64 的原始 RKNS
+  块**（方案A，`uf.IDBRaw`/`IDBOnly`）而不是模型重建；该路径与恢复后 BootROM 是否正常启动仍需真机确认
+  （见 `docs/p16-idb-recovery.md`）。
 
 具体的写入侧待确认项（`WRITE_LBA` 上限、CSW 时序、擦除语义、重新枚举时序等）见
 [uf-write-path.md §10](uf-write-path.md#10-仍需真机确认的清单)。

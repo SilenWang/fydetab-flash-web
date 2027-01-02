@@ -400,6 +400,29 @@ self.onmessage = async (event) => {
         await runUf(msg, (source, opts, onEvent) => globalThis.rk3588.ufRun(source, opts, onEvent));
         return;
       }
+      case 'uf-repair-idb': {
+        if (!globalThis.rk3588) throw new Error('core is not ready');
+        const onEvent = (kind, payload) => {
+          let parsed = payload;
+          try {
+            parsed = JSON.parse(payload);
+          } catch {
+            // keep the raw string
+          }
+          post({ type: 'uf-event', id: msg.id, kind, payload: parsed });
+        };
+        try {
+          const text = await globalThis.rk3588.ufRepairIDB(msg.idbBase64, msg.opts ?? {}, onEvent);
+          post({ type: 'uf-repair-result', id: msg.id, result: JSON.parse(text) });
+        } catch (err) {
+          post({
+            type: 'uf-repair-result',
+            id: msg.id,
+            result: { ok: false, kind: 'error', error: err?.message ?? String(err) },
+          });
+        }
+        return;
+      }
       case 'uf-cancel': {
         if (!globalThis.rk3588) throw new Error('core is not ready');
         const text = await globalThis.rk3588.ufCancel();

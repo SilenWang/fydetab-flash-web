@@ -62,7 +62,9 @@ func TestScanFindsContainerAtSectorOffset(t *testing.T) {
 	dev := memdev.New(0x20000)
 	dev.Window = 0x10000
 	payload := bytes.Repeat([]byte("A"), 3000)
-	if _, err := Write(dev, 0x40, 0x4000, payload, "p9-debug", 1); err != nil {
+	// 0x300 (LBA 768) is above the BootROM IDB reservation (LBA 64..639); the
+	// old fixture used 0x40, which is the IDB sector itself.
+	if _, err := Write(dev, 0x300, 0x4000, payload, "p9-debug", 1); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	var steps int
@@ -70,7 +72,7 @@ func TestScanFindsContainerAtSectorOffset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
-	if loc.LBA != 0x40 || loc.Method != "scan" {
+	if loc.LBA != 0x300 || loc.Method != "scan" {
 		t.Fatalf("location = %+v", loc)
 	}
 	if steps == 0 {
@@ -186,8 +188,11 @@ func TestSelectRegionCapsToMaxBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SelectRegion: %v", err)
 	}
-	if region.LBA != 34 || region.Bytes != 64*1024 {
-		t.Fatalf("region = %+v, want LBA 34 with 64 KiB", region)
+	// The single free run is LBA 34..8191, but it crosses the BootROM IDB at
+	// LBA 64..639: the chosen region starts right above the reservation and is
+	// then capped to MaxBytes (SIL-1749).
+	if region.LBA != BootloaderReservedLastLBA()+1 || region.Bytes != 64*1024 {
+		t.Fatalf("region = %+v, want LBA %d with 64 KiB", region, BootloaderReservedLastLBA()+1)
 	}
 }
 

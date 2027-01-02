@@ -160,6 +160,15 @@
           </div>
         </section>
 
+        <!-- P16 · restore the BootROM IDB at LBA 64 (recovery plan A, SIL-1749) -- -->
+        <section id="idb-recovery" class="log-export" hidden aria-labelledby="h-idb-recovery">
+          <div class="log-export-head">
+            <h2 id="h-idb-recovery" class="log-export-title" data-i18n="idbrecover.heading">Restore BootROM IDB (LBA 64)</h2>
+            <button id="btn-idb-repair" class="btn secondary small" type="button" disabled data-i18n="idbrecover.action">Restore IDB</button>
+          </div>
+          <p id="idb-recovery-status" class="note" data-i18n="idbrecover.hint">Writes the image's RKNS IDB block back to LBA 64 and verifies it by read-back. Only touches LBA 64..591; no Download Boot, no partitions, no reset. Use it when a flash failed with "LBA 64 has non-IDB bytes".</p>
+        </section>
+
         <div id="verify-progress" class="progress" hidden>
           <div class="progress-row">
             <span class="progress-label" data-i18n="progress.verify">Verify</span>

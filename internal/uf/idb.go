@@ -29,6 +29,12 @@ const (
 	// IDBDefaultLBA is RK_IDB_SECTOR: the sector SD_Firmware_Tool and
 	// rk_image_tool write the IDB copy at.
 	IDBDefaultLBA uint32 = 64
+	// IDBRecoverySHA256 is the sha256 of the 270,336-byte (528-sector) block at
+	// LBA 64 of the Fydetab Duo ThoriumOS image (P5/P7/P9/P15 all carry the
+	// same bytes). Recovery plan A writes this exact block back to a device
+	// whose IDB the low-LBA dump clobbered (SIL-1749); the page verifies the
+	// hash before it sends a single WRITE_LBA.
+	IDBRecoverySHA256 = "f6e27997c482e5e4831869fe86f40fae0263c1c80d06b78324e835c9ee9b39f2"
 	// IDBBlockSize is the RC4 unit (RK_IDB_BLOCK_SIZE).
 	IDBBlockSize = 512
 )
@@ -43,6 +49,9 @@ const (
 	ModelRKBOOT    = "rkboot-new-idb"
 	ModelRK28RC4   = "rk28-rc4"
 	ModelRawLoader = "raw-loader"
+	// ModelImageIDBRaw records that the bytes came verbatim from the image's
+	// LBA 64 block (recovery plan A, SIL-1749), not from a byte model.
+	ModelImageIDBRaw = "image-lba64-rkns"
 )
 
 // IDBType is what the bytes at IDBDefaultLBA look like on a real device.
