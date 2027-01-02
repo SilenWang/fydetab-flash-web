@@ -56,8 +56,79 @@ type Report struct {
 	DurationMs int64  `json:"durationMs"`
 }
 
+// isLegacyDumpRegion reports whether lba is in the pre-P16 dump area
+// (LBA 34..639). A P9/P15 collector wrote its header at LBA 34 and its payload
+// across the BootROM IDB at LBA 64, so restoring the IDB corrupts that payload;
+// P16 moved the dump above LBA 639. Any header still in this range belongs to
+// a superseded layout and must never stop the scan (SIL-1756).
+func isLegacyDumpRegion(lba uint64) bool {
+	return lba >= P7bImageFreeLBA && lba <= BootloaderReservedLastLBA()
+}
+
+// verifyCandidate reads the declared payload and checks it against the header
+// sha256. The payload is discarded here (the caller streams it after choosing
+// the location); this only proves the candidate is usable.
+func verifyCandidate(dev Reader, lba uint64, h Header) error {
+	if h.PayloadLen == 0 {
+		return fail(KindCorrupt, "转储头声明 payload 为 0 字节", nil)
+	}
+	remaining := h.PayloadLen
+	cur := lba + 1 // payload starts at the next sector
+	hasher := sha256.New()
+	const chunkSectors = 128
+	for remaining > 0 {
+		sectors := uint64(chunkSectors)
+		if sectors*SectorSize > remaining {
+			sectors = (remaining + SectorSize - 1) / SectorSize
+		}
+		if cur >= 1<<32 {
+			return fail(KindInternal, "payload 校验越过 32 位 LBA 范围", nil)
+		}
+		data, err := dev.ReadLBAs(uint32(cur), int(sectors))
+		if err != nil {
+			return fail(KindRead, fmt.Sprintf("校验转储 payload 失败（LBA 0x%x）", cur), err)
+		}
+		if uint64(len(data)) < sectors*SectorSize {
+			return fail(KindTruncated, "设备返回的 payload 数据不足",
+				fmt.Errorf("LBA 0x%x: got %d of %d bytes", cur, len(data), sectors*SectorSize))
+		}
+		want := remaining
+		if want > uint64(len(data)) {
+			want = uint64(len(data))
+		}
+		hasher.Write(data[:want])
+		remaining -= want
+		cur += sectors
+	}
+	got := hex.EncodeToString(hasher.Sum(nil))
+	if got != h.PayloadSHA256() {
+		return fail(KindCorrupt, "转储 sha256 校验失败（内容被截断或损坏）",
+			fmt.Errorf("header says %s, read %s", h.PayloadSHA256(), got))
+	}
+	return nil
+}
+
+// candidateError annotates a failed candidate while preserving its error kind.
+func candidateError(lba uint64, err error) error {
+	if e, ok := err.(*Error); ok {
+		return &Error{
+			Kind:    e.Kind,
+			Message: fmt.Sprintf("LBA %d 上找到转储头但校验失败：%s", lba, e.Message),
+			Detail:  e.Detail,
+		}
+	}
+	return err
+}
+
 // Scan walks the readable window in 64 KiB chunks looking for the container
-// magic at any 512-byte offset. It stops at the first valid header.
+// magic at any 512-byte offset.
+//
+// It stops at the first candidate that is usable: a header outside the legacy
+// P9/P15 region (LBA 34..639) whose declared payload passes the sha256 check.
+// Legacy headers are skipped because their payload was overwritten by the
+// restored BootROM IDB (SIL-1756), and a corrupt candidate above LBA 639 no
+// longer hides a later valid dump: the scan keeps looking and only reports the
+// failure when no usable candidate exists.
 //
 // Scanning is bounded to the window on purpose: a READ_LBA outside it returns
 // erase fill on this loader, so there is nothing to find there.
@@ -76,6 +147,9 @@ func Scan(dev Reader, opts ScanOptions, progress func(ScanProgress)) (*Location,
 	}
 	loc := &Location{Method: "scan"}
 	var read int64
+	var firstFailure error
+	var legacyHit uint64
+	haveLegacy := false
 	for lba := start; lba < end; {
 		if opts.Cancelled != nil && opts.Cancelled() {
 			return nil, fail("cancelled", "已取消扫描", nil)
@@ -94,14 +168,37 @@ func Scan(dev Reader, opts ScanOptions, progress func(ScanProgress)) (*Location,
 			if string(data[off:off+8]) != Magic {
 				continue
 			}
+			candLBA := lba + uint64(off/SectorSize)
 			h, herr := DecodeHeader(data[off : off+HeaderBytes])
 			if herr != nil {
-				// The magic matched but the header does not verify: report it
-				// instead of silently continuing, because a half-written dump
-				// is exactly what a user needs to know about.
-				return nil, herr
+				// A half-written or wrong-version header is worth recording,
+				// but it must not stop the search for a later valid dump.
+				if isLegacyDumpRegion(candLBA) {
+					if !haveLegacy {
+						haveLegacy, legacyHit = true, candLBA
+					}
+					continue
+				}
+				if firstFailure == nil {
+					firstFailure = candidateError(candLBA, herr)
+				}
+				continue
 			}
-			loc.LBA = lba + uint64(off/SectorSize)
+			if isLegacyDumpRegion(candLBA) {
+				// Pre-P16 header: its payload crossed LBA 64 and was clobbered
+				// when the IDB was restored. Never treat it as usable.
+				if !haveLegacy {
+					haveLegacy, legacyHit = true, candLBA
+				}
+				continue
+			}
+			if verr := verifyCandidate(dev, candLBA, h); verr != nil {
+				if firstFailure == nil {
+					firstFailure = candidateError(candLBA, verr)
+				}
+				continue
+			}
+			loc.LBA = candLBA
 			loc.Header = h
 			if progress != nil {
 				progress(ScanProgress{ScannedSectors: loc.Scanned, TotalSectors: opts.Sectors, LBA: loc.LBA, BytesRead: read, Percent: 100})
@@ -115,6 +212,16 @@ func Scan(dev Reader, opts ScanOptions, progress func(ScanProgress)) (*Location,
 			})
 		}
 		lba += sectors
+	}
+	if firstFailure != nil {
+		return nil, firstFailure
+	}
+	if haveLegacy {
+		return nil, fail(KindCorrupt,
+			fmt.Sprintf("只在 BootROM IDB 保留区（LBA %d..%d）发现旧 P9/P15 转储头（LBA %d），其 payload 已被恢复的 IDB 覆盖作废",
+				P7bImageFreeLBA, BootloaderReservedLastLBA(), legacyHit),
+			fmt.Errorf("legacy header at LBA %d; P16+ writes the dump at LBA >= %d; confirm the P16 debug image is flashed and the device booted for at least 1 minute",
+				legacyHit, BootloaderReservedLastLBA()+1))
 	}
 	return nil, fail(KindNoDump, "前 32 MiB 里没有找到 P9 低 LBA 转储",
 		fmt.Errorf("scanned %d sectors from LBA %d", loc.Scanned, start))

@@ -166,8 +166,9 @@ GPT（STATE 5 GiB，LBA 6078464..16564332）不同——刷机路径按 paramete
 3. `pixi run dev` 后 Chrome 打开 `http://localhost:5174/app/`，授权 `0x2207` 设备。
 4. 页面「**Loader 读窗口诊断（只读）**」一栏点 **运行只读诊断**：浏览器保存 **`thoriumos-diag.json`**
    （读边界、`READ_CAPABILITY` 位、长度测试、完整 GPT、窗口内空闲区间、建议转储区间）。
-5. 在刷了 **P9 调试镜像** 的平板上点 **读取低 LBA 转储**；`转储 LBA`/`扇区数` 留空即自动扫描前 32 MiB
-   （填 `34` 或 `0x22` 等则只读指定位置）。
+5. 在刷了 **P16 调试镜像** 的平板上点 **读取低 LBA 转储**；`转储 LBA`/`扇区数` 留空即自动扫描前 32 MiB
+   （P17 起自动跳过 LBA 34..639 的旧转储头并继续往后找可用候选；填 `640` 或 `0x280` 则只读指定位置）。
+   确认刷的是 P16（`3ecf1443…`）并开机至少等 1 分钟，让采集器把新 dump 写到 LBA 640。
 6. 读取完成后浏览器保存 **`thoriumos-lbdump.tar.gz`**，回传即可。
 
 > **首轮可能只有小文件**：初步落点（LBA 34..63）只有 15,360 字节，payload 上限 14,848 字节；按优先级打包时
@@ -224,7 +225,12 @@ P9 调试镜像 = P7b 调试镜像 + `chromeos-base/thoriumos-lbdump`（`USE=tho
 ### 读取端（只读）
 
 - 页面「读取低 LBA 转储」与 `pixi run lbdump` 用同一套 `internal/lbdump` 代码：扫描或按 LBA 读头 →
-  校验 magic/版本/头 CRC → 流式读 payload 并校验 sha256 → 交给页面按块组装成 `thoriumos-lbdump.tar.gz`。
+  校验 magic/版本/头 CRC → 校验 payload sha256 → 流式读 payload 并再次校验 sha256 → 交给页面按块组装成
+  `thoriumos-lbdump.tar.gz`。
+- **自动扫描（P17 / SIL-1756）**：扫描会跳过落在旧区 **LBA 34..639** 的候选头（P9/P15 从 LBA 34 写、
+  payload 跨过 LBA 64，恢复 IDB 后必然损坏），并在候选 payload 校验失败时继续往后找下一个候选；
+  只有再也找不到可用候选时才报告失败（只发现旧区头 → `dump-corrupt` 并指明 LBA 34）。显式填 `Dump LBA`
+  （如 `640`）仍直接读取该位置，不经过扫描。
 - **只读是结构性的**：读取端只调用 `READ_LBA`（`internal/diag`、`internal/gptdump`、`internal/lbdump` 的
   读路径与 `cmd/wasm/p9.go`/`web/app/p9.js` 有静态测试 `TestP9ReaderSourcesNeverWrite` 守着）；真正写设备
   的只有镜像里的 `cmd/lbdumpd`（`internal/lbdump/write.go`）。
@@ -237,8 +243,8 @@ P9 调试镜像 = P7b 调试镜像 + `chromeos-base/thoriumos-lbdump`（`USE=tho
 |---|---|
 | 没有连接设备 / 设备处于 MASKROM | 同 P8：授权 `0x2207`，或关机按住 Vol+ 点电源进 LOADER |
 | `READ_LBA` 失败（device-read） | USB 超时或传输错误；换线/重试，或先跑诊断看窗口边界 |
-| 前 32 MiB 里没有找到 P9 低 LBA 转储（no-dump） | 设备是否刷了 P9 调试镜像并在 `/mnt/stateful_partition/thoriumos-debug-logs/` 有日志 |
-| 转储头/sha256 校验失败（dump-corrupt） | 容器被覆盖或写入中断；重跑诊断看该区间是否仍是 GPT 空闲 |
+| 前 32 MiB 里没有找到 P9 低 LBA 转储（no-dump） | 确认刷的是 P16 调试镜像（`3ecf1443…`）并开机等 ≥1 分钟，且 `/mnt/stateful_partition/thoriumos-debug-logs/` 有日志 |
+| 转储头/sha256 校验失败（dump-corrupt） | 若错误指明只在旧区 LBA 34..639 发现旧转储头：先确认已刷 P16 并开机等 ≥1 分钟；否则重跑诊断看该区间是否仍是 GPT 空闲。显式填 `Dump LBA=640` 可直接读新落点 |
 | 转储内容不完整（dump-truncated） | payload 比头声明的短 |
 | 不支持的转储版本（dump-unsupported） | 容器版本高于本工具 |
 | 前 32 MiB 内没有足够大的 GPT 空闲区间（no-free-region） | 真机 GPT 没有窗口内空闲区；以真机 GPT dump 为准再定方案 |
@@ -265,14 +271,17 @@ pixi run lbdump -- -image <disk.img> -lba 34 -out logs.tar.gz
 - `internal/gptdump/gptdump_test.go`：主表解析、CRC 损坏回退备份表、无表报错、重叠分区不扩大空闲区间、空闲区间计算。
 - `internal/diag/diag_test.go`：32 MiB 边界二分、`0xCC`/全零/全 FF/数据分类、跨边界长度测试、无窗口设备。
 - `internal/lbdump/lbdump_test.go`：容器往返、扫描定位、无转储/损坏/截断/不支持版本分类、GPT 推区间、
-  紧缩时按优先级丢弃并写清单、固定时钟可复现；`boundary_test.go` 静态断言读路径不出现写原语。
+  紧缩时按优先级丢弃并写清单、固定时钟可复现；`p17_scan_test.go`：LBA 34 旧头（payload 被恢复的 IDB 覆盖）
+  + LBA 640 新头的合成复现、只有旧头时的 `dump-corrupt`、新区域内坏候选继续找下一个、显式 `ReadAt(640)`；
+  `boundary_test.go` 静态断言读路径不出现写原语。
 - `internal/lbdump/region_test.go`：真机形状 GPT（LBA 34..16383 全空）必须避开 IDB 保留区并选 LBA 640、
   P7b 形状保持 34..63、只落在保留区内报 `no-free-region`、`Write` 拒绝跨到 LBA 64、显式区间校验、
   P15 预算（4 MiB crash dump + 8 份 user_snap）在新容量内不丢 crash/。
 - `internal/uf/idb_repair_test.go`：方案A 只写 LBA 64 并读回、拒绝非 RKNS 块、保留有效旧 IDB、MASKROM 拒绝。
 - `web/app/test/p9.test.mjs`：JS 模块（LBA 输入解析、错误 kind 文案、分块装配、不完整流）。
 - `web/app/test/p9-worker.test.mjs`：真实 wasm 核心 + mock rockusb 盘（≥32 MiB 返回 `0xCC`）端到端跑诊断
-  （边界 `0xffff`→`0x10000`、能力位、GPT 空闲区间 `34..63`、建议区间）与转储读取（扫描/指定 LBA/篡改报错），
+  （边界 `0xffff`→`0x10000`、能力位、GPT 空闲区间 `34..16383`、建议区间 `640`）与转储读取
+  （自动扫描跳过 LBA 34 旧头落到 640、指定 LBA、只有旧头报 `dump-corrupt`、篡改报错），
   并断言全程只有只读 opcode（`0x00/0x14/0x1a/0x1b/0xaa/0x2b`）。
 - 镜像侧离线/构建验证记录在 `/mnt/openfyde/patches/thoriumos-p9/`（`README.md`、`validation.md`、`MANIFEST.txt`、
   `SHA256SUMS`、`scripts/p9_check.sh`）。

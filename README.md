@@ -86,7 +86,9 @@ P9 adds two read-only entries to the page, next to the P8 export:
 3. Run `pixi run dev` and open `http://localhost:5174/app/`, then authorise the `0x2207` device.
 4. Click **Run diagnostics** and keep `thoriumos-diag.json` — it carries the real read boundary and the board's
    full partition table.
-5. On a tablet booted with the **P9 debug image**, click **Read low-LBA dump** (LBA/sector fields empty = scan).
+5. On a tablet booted with the **P16 debug image**, click **Read low-LBA dump** (LBA/sector fields empty =
+   auto-scan; since P17 it skips the legacy LBA 34..639 headers and continues to the new dump at LBA 640, or enter
+   `640` explicitly);
 6. The browser saves `thoriumos-lbdump.tar.gz` — send that file back.
 
 Read-only by construction: the page only issues `READ_LBA` and read-only info commands; it never writes the eMMC,
