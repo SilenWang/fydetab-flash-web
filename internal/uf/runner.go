@@ -33,18 +33,6 @@ const (
 	PhaseGate = "gate"
 )
 
-// Write-recovery error categories. They separate a transient USB drop from a
-// fatal device/transport answer so the page can tell the user what happened
-// without swallowing the real error.
-const (
-	// CategoryWriteDeviceLost: the device vanished mid-WRITE_LBA and did not
-	// return with the same LOADER descriptor within the short reconnect window.
-	CategoryWriteDeviceLost = "write-device-lost"
-	// CategoryWriteDeviceChanged: the device came back as a different
-	// descriptor/mode (e.g. MASKROM or system ADB), so the write stopped.
-	CategoryWriteDeviceChanged = "write-device-changed"
-)
-
 // Connector is the device side of a uf run. In the browser it is the WebUSB
 // bridge; in tests and `uf --mock` it is an in-memory device. Open is called
 // once at the start and again after Download Boot re-enumerates the device.
@@ -80,9 +68,6 @@ type Report struct {
 	// TransferLimit records the explicit WRITE_LBA size probe when enabled;
 	// nil on the default path so the report stays byte-for-byte unchanged.
 	TransferLimit *TransferLimitReport `json:"transferLimit,omitempty"`
-	// WriteRecovery records automatic reconnect/resume events after a transient
-	// WRITE_LBA disconnect (SIL-1473).
-	WriteRecovery *WriteRecoveryReport `json:"writeRecovery,omitempty"`
 	Device        DeviceReport         `json:"device"`
 	// Loader is the Download Boot blob's identity (source, sha256, build
 	// date, chip check), recorded whether or not the device needed it.
@@ -180,29 +165,6 @@ type TransferLimitReport struct {
 	Attempts        []TransferLimitAttempt `json:"attempts,omitempty"`
 }
 
-// WriteRecoveryReport lists the automatic reconnect attempts made after a
-// WRITE_LBA USB disconnect.
-type WriteRecoveryReport struct {
-	Events []WriteRecoveryEvent `json:"events"`
-}
-
-// WriteRecoveryEvent records one disconnect and what happened next. Outcome is
-// resumed | device-lost | descriptor-changed | cancelled. ResumedLBA is the
-// failed chunk's starting LBA, and ConfirmedBytes is how much of the current
-// item the device had already confirmed with a successful CSW before it.
-type WriteRecoveryEvent struct {
-	Item              string  `json:"item,omitempty"`
-	LBA               uint32  `json:"lba"`
-	Sectors           int     `json:"sectors"`
-	Cause             string  `json:"cause"`
-	Outcome           string  `json:"outcome"`
-	WaitedMs          float64 `json:"waitedMs"`
-	ReconnectAttempts int     `json:"reconnectAttempts,omitempty"`
-	Seen              string  `json:"seen,omitempty"`
-	ResumedLBA        uint32  `json:"resumedLba,omitempty"`
-	ConfirmedBytes    int64   `json:"confirmedBytes,omitempty"`
-}
-
 // DeviceReport is what the pre-flight phases learned from the device.
 type DeviceReport struct {
 	Mode           string            `json:"mode"`
@@ -269,7 +231,6 @@ type RunError struct {
 	Category  string   `json:"category,omitempty"`
 	Op        int      `json:"op,omitempty"`
 	LBA       uint32   `json:"lba,omitempty"`
-	ResumeLBA uint32   `json:"resumeLba,omitempty"`
 	Sectors   int      `json:"sectors,omitempty"`
 	Attempt   int      `json:"attempt,omitempty"`
 	Detail    string   `json:"detail"`
@@ -512,7 +473,7 @@ func (r *runner) openDevice(ctx context.Context) error {
 	return nil
 }
 
-func (r *runner) readOptions() rockusb.Options {
+func (r *runner) newDevice(tr rockusb.Transport, link rockusb.Link) *device {
 	readOpts := rockusb.Options{
 		Timeout: r.opts.Timeout,
 		Retries: r.opts.Retries,
@@ -522,13 +483,9 @@ func (r *runner) readOptions() rockusb.Options {
 	if r.opts.Now != nil {
 		readOpts.Now = r.opts.Now
 	}
-	return readOpts
-}
-
-func (r *runner) newDevice(tr rockusb.Transport, link rockusb.Link) *device {
 	return &device{
 		link:  link,
-		read:  rockusb.NewSession(tr, link, r.readOptions()),
+		read:  rockusb.NewSession(tr, link, readOpts),
 		write: newWriter(tr, link, r.opts, r.tracer),
 	}
 }
@@ -1286,14 +1243,6 @@ func (r *runner) writeItems(ctx context.Context) error {
 			Note: "计划里没有可写 item"})
 		return nil
 	}
-	// Only payload item writes get the transient-disconnect recovery: their
-	// chunks are addressed by item-relative LBA, so the exact failed chunk is
-	// known and every earlier chunk was confirmed by a successful CSW.
-	if r.dev != nil && r.dev.write != nil {
-		w := r.dev.write
-		w.onLinkLost = r.recoverWriteLink
-		defer func() { w.onLinkLost = nil }()
-	}
 	for _, it := range r.plan.Items {
 		if r.skipped[it.Name] {
 			r.rep.Items = append(r.rep.Items, ItemReport{Name: it.Name, Partition: it.Partition,
@@ -1345,10 +1294,6 @@ func (r *runner) writeItem(ctx context.Context, it Item) error {
 		}
 		lba := it.TargetLBA + uint32(off/SectorSize)
 		if err := r.dev.write.WriteLBAs(ctx, lba, buf); err != nil {
-			var rerr *RunError
-			if errors.As(err, &rerr) {
-				return rerr
-			}
 			return r.writeFailure(PhaseWrite, it.Name, err)
 		}
 		r.done += n
@@ -1361,126 +1306,6 @@ func (r *runner) writeItem(ctx context.Context, it Item) error {
 		return err
 	}
 	return nil
-}
-
-// recoverWriteLink waits a short window for the same LOADER descriptor to come
-// back after a WRITE_LBA USB disconnect, reopens it, and lets the writer retry
-// the exact failed chunk. A different descriptor/mode stops immediately; a
-// timeout stops with CategoryWriteDeviceLost instead of swallowing the error.
-func (r *runner) recoverWriteLink(ctx context.Context, lba uint32, sectors uint16, cause error) error {
-	orig := r.link
-	oldWriter := r.dev.write
-	item := r.currentItem
-	start := r.opts.now()
-	timeout := r.opts.WriteReconnectTimeout
-	deadline := start.Add(timeout)
-	ev := WriteRecoveryEvent{Item: item, LBA: lba, Sectors: int(sectors), Cause: cause.Error()}
-	r.event(PhaseWrite, "warn", item, fmt.Sprintf(
-		"写入设备瞬断：LBA 0x%x 的 RKU_WriteLBA 失败（%v）。正在 %s 窗口内等待同一 LOADER 描述符（%s）回来；此前已由 CSW 确认的块不会重写",
-		lba, cause, timeout, describeWriteLink(orig)))
-
-	// The old USB instance is gone: release it before polling for the return.
-	r.closeDevice()
-	lastSeen := ""
-	attempts := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			ev.Outcome = "cancelled"
-			ev.WaitedMs = msSince(start, r.opts.now())
-			ev.ReconnectAttempts = attempts
-			ev.Seen = lastSeen
-			r.recordWriteRecovery(ev)
-			return r.fail(PhaseWrite, item, ErrCancelled, fmt.Sprintf("等待设备瞬断恢复时被取消（失败块 LBA 0x%x）", lba), cancelHint(), err)
-		}
-		attempts++
-		tr, link, err := r.conn.Open(ctx)
-		if err == nil {
-			if !sameWriteDescriptor(orig, link) {
-				seen := describeWriteLink(link)
-				_ = r.conn.Close()
-				ev.Outcome = "descriptor-changed"
-				ev.WaitedMs = msSince(start, r.opts.now())
-				ev.ReconnectAttempts = attempts
-				ev.Seen = seen
-				r.recordWriteRecovery(ev)
-				detail := fmt.Sprintf("设备瞬断后以不同描述符/模式回来（期望 %s，实际 %s）；已停止写入，不把它当作同一设备继续",
-					describeWriteLink(orig), seen)
-				hint := "这是设备瞬断后变成了别的模式/描述符（例如 MASKROM 或系统 ADB），不是原来的 LOADER：已立即停止写入以免误刷。请让设备重新进入 LOADER 后再点「开始刷写」；此前已确认的块保持有效。"
-				rerr := r.fail(PhaseWrite, item, rockusb.ErrDeviceWriteFailed, detail, hint, cause)
-				rerr.Category = CategoryWriteDeviceChanged
-				rerr.ResumeLBA = lba
-				rerr.Op = int(OpWriteLBA)
-				rerr.LBA = lba
-				rerr.Sectors = int(sectors)
-				return rerr
-			}
-			ev.Outcome = "resumed"
-			ev.WaitedMs = msSince(start, r.opts.now())
-			ev.ReconnectAttempts = attempts
-			ev.Seen = describeWriteLink(link)
-			ev.ResumedLBA = lba
-			if it, ok := r.plan.Item(item); ok && lba >= it.TargetLBA {
-				ev.ConfirmedBytes = int64(lba-it.TargetLBA) * SectorSize
-			}
-			r.recordWriteRecovery(ev)
-			// Swap the transport under the writer that is currently inside
-			// WriteLBAs, and give the read session the same new transport.
-			oldWriter.transport = tr
-			oldWriter.link = link
-			r.link = link
-			r.dev = &device{link: link, read: rockusb.NewSession(tr, link, r.readOptions()), write: oldWriter}
-			msg := fmt.Sprintf(
-				"设备瞬断恢复：同一 LOADER 描述符（%s）在 %.0f ms 后回来；从失败块起始 LBA 0x%x 续写（本项此前 %d 字节已由 RKU_WriteLBA CSW 确认，不重写）",
-				describeWriteLink(link), ev.WaitedMs, lba, ev.ConfirmedBytes)
-			r.event(PhaseWrite, "warn", item, msg)
-			r.rep.Notes = append(r.rep.Notes, msg)
-			return nil
-		}
-		lastSeen = err.Error()
-		if !r.opts.now().Before(deadline) {
-			break
-		}
-		r.opts.sleep(r.opts.WriteReconnectPoll)
-	}
-	ev.Outcome = "device-lost"
-	ev.WaitedMs = msSince(start, r.opts.now())
-	ev.ReconnectAttempts = attempts
-	ev.Seen = lastSeen
-	r.recordWriteRecovery(ev)
-	if lastSeen == "" {
-		lastSeen = "无（Open 没有返回设备）"
-	}
-	detail := fmt.Sprintf("设备瞬断：写入在 LBA 0x%x 失败后，%s 内没有以同一 LOADER 描述符回来（最后看到：%s）；已停止写入",
-		lba, timeout, lastSeen)
-	hint := "这是设备瞬断（USB 链接掉线），不是镜像校验或写入逻辑错误；已由 CSW 确认的块保持有效。重新让设备进入 LOADER 后再点「开始刷写」即可继续；不要误以为镜像坏了。"
-	rerr := r.fail(PhaseWrite, item, rockusb.ErrDeviceWriteFailed, detail, hint, cause)
-	rerr.Category = CategoryWriteDeviceLost
-	rerr.ResumeLBA = lba
-	rerr.Op = int(OpWriteLBA)
-	rerr.LBA = lba
-	rerr.Sectors = int(sectors)
-	return rerr
-}
-
-func (r *runner) recordWriteRecovery(ev WriteRecoveryEvent) {
-	if r.rep.WriteRecovery == nil {
-		r.rep.WriteRecovery = &WriteRecoveryReport{}
-	}
-	r.rep.WriteRecovery.Events = append(r.rep.WriteRecovery.Events, ev)
-}
-
-// sameWriteDescriptor applies the SIL-1473 automatic-resume rule: the device
-// must return as the same LOADER with identical VID/PID/bcdUSB/serial. A
-// MASKROM or ADB device never matches.
-func sameWriteDescriptor(orig, got rockusb.Link) bool {
-	return orig.Mode == rockusb.ModeLoader && got.Mode == rockusb.ModeLoader &&
-		orig.VendorID == got.VendorID && orig.ProductID == got.ProductID &&
-		orig.BCDUSB == got.BCDUSB && orig.SerialNumber == got.SerialNumber
-}
-
-func describeWriteLink(l rockusb.Link) string {
-	return fmt.Sprintf("%04x:%04x %s bcdUSB 0x%04x serial %q product %q",
-		l.VendorID, l.ProductID, l.Mode, l.BCDUSB, l.SerialNumber, l.ProductName)
 }
 
 func (r *runner) eraseTails(ctx context.Context) error {
@@ -1709,26 +1534,16 @@ func (r *runner) writeFailure(phase, item string, err error) error {
 	code := CodeOf(err)
 	hint := writeHint(code)
 	var werr *Error
-	disconnect := isUSBDisconnect(err)
 	if errors.As(err, &werr) && isUSBTransferErrorText(werr.Detail) {
 		// The browser bridge reports a failed transferIn/transferOut as the
 		// data stage of the merged write exchange, so the generic "bulk OUT"
 		// wording would point at the wrong half of the exchange.
 		hint = "USB 传输中断（transferIn/transferOut 报 transfer error 或设备已断开）：设备可能已掉线或复位。先检查线材、供电和是否经过 hub；之前完成的 item 不会重写。"
 	}
-	if disconnect {
-		hint = "这是设备瞬断（USB 链接掉线），不是镜像校验或写入逻辑错误（若在 item 写入中已尝试自动重连，则已到窗口上限/设备仍未回到同一 LOADER）。已由 CSW 确认的块保持有效；重新让设备进入 LOADER 后再点「开始刷写」即可继续。"
-	}
 	rerr := r.fail(phase, item, code, err.Error(), hint, err)
-	if disconnect {
-		rerr.Category = CategoryWriteDeviceLost
-	}
 	if werr != nil {
 		rerr.Op = int(werr.Op)
 		rerr.LBA = werr.LBA
-		if disconnect {
-			rerr.ResumeLBA = werr.LBA
-		}
 		rerr.Sectors = werr.Sectors
 		rerr.Attempt = werr.Attempt
 	}

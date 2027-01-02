@@ -483,10 +483,7 @@ func TestRunDisconnectAbortsWithResumeHint(t *testing.T) {
 	cfg.Faults = []SimFault{{Kind: SimDisconnect, LBA: &stateLBA, Times: 1}}
 	conn := NewSimConnector(cfg)
 
-	opts := testOptions()
-	opts.WriteReconnectTimeout = 30 * time.Millisecond
-	opts.WriteReconnectPoll = 5 * time.Millisecond
-	rep, err := runPlan(t, plan, layout, conn, opts)
+	rep, err := runPlan(t, plan, layout, conn, testOptions())
 	if err == nil {
 		t.Fatal("a disconnect must abort the run")
 	}
@@ -495,9 +492,6 @@ func TestRunDisconnectAbortsWithResumeHint(t *testing.T) {
 	}
 	if rep.Error.Code != rockusb.ErrDeviceWriteFailed {
 		t.Fatalf("error code = %s, want ERR_DEVICE_WRITE_FAILED", rep.Error.CodeName)
-	}
-	if rep.Error.Category != CategoryWriteDeviceLost {
-		t.Fatalf("category = %q, want %q (detail %q)", rep.Error.Category, CategoryWriteDeviceLost, rep.Error.Detail)
 	}
 	if rep.NextItem != "state" || !strings.Contains(rep.Hint, "--resume-from state") {
 		t.Fatalf("recovery info = next %q hint %q", rep.NextItem, rep.Hint)

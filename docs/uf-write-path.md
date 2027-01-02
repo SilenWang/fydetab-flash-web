@@ -231,24 +231,6 @@ pixi run uf --mock --mock-fault failed:uboot update.img   # 看失败中止与�
 pixi run uf --mock --log uf.ndjson update.img             # 导出 JSON 日志
 ```
 
-### 7.1.1 写入瞬断自动重连（SIL-1473）
-
-载荷 item 写入期间，`WRITE_LBA` 在现有 transfer 重试后仍报 USB 掉线（`device disconnected` /
-`transfer error` / `babble`）时，runner 会关闭旧会话，在 `WriteReconnectTimeout`（默认 5 s、轮询
-100 ms、每次运行最多 3 次）内轮询 `Connector.Open`：
-
-- 必须回来**同一 LOADER 模式 + 相同 VID/PID/bcdUSB/serial**；成功后把新 transport 交给当前 writer，
-  从失败交换的起始 LBA 重发该块；此前块都由 CSW 成功确认，不重写；
-- 回来的是不同描述符/模式（MASKROM、ADB 等）→ 立即停止，`Report.Error.Category =
-  "write-device-changed"`；
-- 窗口超时或反复掉线到上限 → `Report.Error.Category = "write-device-lost"`，提示是设备瞬断而非
-  镜像/写入逻辑错误；
-- STALL、CSW failed、超时等非掉线错误不走该路径。
-
-每次恢复记录在 `Report.WriteRecovery.events[]`（失败 LBA、扇区数、已确认字节数、等待 ms、结果），
-模拟器与 replay 分别覆盖同描述符恢复、描述符变化、超时与致命错误不误判。详见
-[p14-write-disconnect.md](p14-write-disconnect.md)。
-
 ### 7.2 trace 回放（`uf --replay`）
 
 `uf.ReplayTransport` 按顺序消费录制帧。帧格式（`uf-trace/1`）：

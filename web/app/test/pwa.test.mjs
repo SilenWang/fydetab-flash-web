@@ -272,14 +272,6 @@ test('a failed write remembers its next item so the next start resumes there', (
   assert.match(app, /a\.detail \? `（\$\{a\.detail\}）` : ''/);
 });
 
-test('write failure distinguishes a transient disconnect from a fatal error', () => {
-  const app = read('app.js');
-  assert.match(app, /error\.category === 'write-device-lost'/, 'transient loss gets its own steps');
-  assert.match(app, /error\.category === 'write-device-changed'/, 'changed descriptor/mode gets its own steps');
-  assert.match(app, /'write\.step\.transient'/, 'uses the transient disconnect copy');
-  assert.match(app, /'write\.step\.deviceChanged'/, 'uses the changed descriptor copy');
-});
-
 test('styles keep [hidden] authoritative', () => {
   const css = read('styles.css');
   assert.match(css, /\[hidden\]\s*\{[^}]*display:\s*none\s*!important/);

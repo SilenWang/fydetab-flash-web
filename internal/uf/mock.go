@@ -503,7 +503,6 @@ type Simulator struct {
 	lastTag  uint32
 	booted   bool
 	reset    bool
-	dead     bool
 	faults   []SimFault
 	writes   []SimWrite
 	erases   []SimErase
@@ -602,15 +601,6 @@ func (s *Simulator) InjectedFailures() []string {
 	return append([]string(nil), s.failures...)
 }
 
-// Dead reports whether an injected SimDisconnect removed this transport from
-// the bus. Like real WebUSB, every later call on it fails with the disconnect
-// error until a connector hands out a new instance.
-func (s *Simulator) Dead() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.dead
-}
-
 // FlashAt returns a copy of the flash contents at lba.
 func (s *Simulator) FlashAt(lba uint32, length int) ([]byte, error) {
 	s.mu.Lock()
@@ -631,9 +621,6 @@ func (s *Simulator) FlashAt(lba uint32, length int) ([]byte, error) {
 func (s *Simulator) ControlOut(requestType, request, value, index uint16, data []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dead {
-		return 0, errDisconnected
-	}
 	if s.mode != rockusb.ModeMaskrom && s.mode != rockusb.ModeLoader {
 		return 0, &Error{Code: rockusb.ErrDeviceNotSupport, CodeName: rockusb.ErrDeviceNotSupport.String(),
 			Stage: "control", Detail: "Download Boot vendor requests need MASKROM or LOADER (0x0200)"}
@@ -652,7 +639,7 @@ func (s *Simulator) BulkOut(endpoint uint8, data []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.dead || s.reset {
+	if s.reset {
 		return 0, errDisconnected
 	}
 	if len(data) == rockusb.CBWLength && binary.LittleEndian.Uint32(data[0:4]) == rockusb.CBWSignature {
@@ -712,7 +699,7 @@ func (s *Simulator) BulkIn(endpoint uint8, length int) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.dead || s.reset {
+	if s.reset {
 		return nil, errDisconnected
 	}
 	if s.pending == nil {
@@ -782,7 +769,6 @@ func (s *Simulator) inject(op Op, lba uint32) error {
 		case SimStall:
 			return errStalled
 		case SimDisconnect:
-			s.dead = true
 			return errDisconnected
 		case SimFailed:
 			if s.pending != nil {

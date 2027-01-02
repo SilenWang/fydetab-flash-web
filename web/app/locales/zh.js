@@ -184,8 +184,6 @@ export default {
   'write.codeSuffix': '（{code}）',
   'write.unknownError': '未知错误',
   'write.step.retry': '再点一次「开始刷写」，页面会自己重新进入刷写模式。',
-  'write.step.transient': '设备瞬断（不是镜像或写入逻辑错误）：重新让设备进入 LOADER，再点「开始刷写」；之前已确认的块保持有效。',
-  'write.step.deviceChanged': '设备瞬断后变成了别的模式/描述符（例如 MASKROM 或系统 ADB），已停止写入；请重新进入 LOADER 后再试。',
   'write.step.power': '设备不见了就断电重进刷写模式，再点「连接设备」。',
   'write.step.cable': '换一根数据线或换一个 USB 口；仍不行请导出日志。',
   'write.title.running': '刷写中…',
